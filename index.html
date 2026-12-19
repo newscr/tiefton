@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Tiefton">
+<meta name="theme-color" content="#14171B">
+<meta name="color-scheme" content="light dark">
+<meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<title>Tiefton-Aufnahme</title>
+<style>
+/* ------------------------------------------------------------------
+   Tiefton: das Aussehen von SymChange bird capture und net habitat (schwarzes Kopfband, linierte Zellen),
+   mit Himbeerrot für Handlungen, damit die Seiten auf einen Blick zu unterscheiden sind.
+   ------------------------------------------------------------------ */
+:root{
+  color-scheme:light;
+  --page:#E7EAEE; --sheet:#FFFFFF; --field:#FFFFFF;
+  --ink:#14171B; --muted:#55606B; --rule:#A9B2BD; --rule-soft:#DADFE5;
+  --band:#14171B; --band-ink:#FFFFFF; --band-dim:#B4BDC8; --band-mark:#F29AC9;
+  --action:#8E1F5E; --action-ink:#FFFFFF; --stain:#8E1F5E; --stain-soft:#F7E4EE; --stain-line:#D99BBE;
+  --ok:#176B43; --ok-soft:#E2F3EA; --wait:#874900; --wait-soft:#FFF0D2; --bad:#A3231C; --bad-soft:#FCE5E3;
+  --shadow:0 10px 28px rgba(20,23,27,.22);
+}
+@media (prefers-color-scheme:dark){:root{
+  color-scheme:dark;
+  --page:#0D0F12; --sheet:#181B20; --field:#101317;
+  --ink:#EEF1F4; --muted:#A4ADB8; --rule:#4A5360; --rule-soft:#2B313A;
+  --band:#000000; --band-ink:#FFFFFF; --band-dim:#9AA4B0; --band-mark:#F29AC9;
+  --action:#B0347A; --action-ink:#FFFFFF; --stain:#F29AC9; --stain-soft:#3A1A2C; --stain-line:#7E3B62;
+  --ok:#72D3A0; --ok-soft:#12301F; --wait:#F3B75E; --wait-soft:#38290C; --bad:#FF8E85; --bad-soft:#3B1512;
+  --shadow:0 10px 28px rgba(0,0,0,.6);
+}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;min-width:0}
+[hidden]{display:none!important}
+#notstarted{position:fixed;left:8px;right:8px;top:8px;z-index:200;margin:0;visibility:hidden;animation:notstarted 0s linear 5s forwards}
+@keyframes notstarted{to{visibility:visible}}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html,body{margin:0;padding:0;background:var(--page);color:var(--ink)}
+body{font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;padding-bottom:env(safe-area-inset-bottom,0px);overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+button{touch-action:manipulation;cursor:pointer}
+:focus-visible{outline:3px solid var(--stain);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.band{position:sticky;top:0;z-index:30;background:var(--band);color:var(--band-ink);padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
+.tabs{display:flex;max-width:880px;margin:0 auto}
+.tab{flex:1 1 0;min-height:50px;padding:6px 4px 3px;background:none;border:0;border-bottom:4px solid transparent;color:var(--band-dim);font-weight:650;font-size:16px;white-space:nowrap}
+.tab[aria-selected="true"]{color:var(--band-ink);border-bottom-color:var(--band-mark)}
+.tab .n{font-variant-numeric:tabular-nums;font-weight:500;margin-left:5px}
+.tab:focus-visible{outline-color:var(--band-mark);outline-offset:-4px}
+.statusrow{display:flex;align-items:stretch;max-width:880px;margin:0 auto}
+.status{flex:1 1 auto;font-size:14px;line-height:1.3;padding:6px 14px;text-align:center}
+.status.ok{background:var(--ok-soft);color:var(--ok)}
+.status.wait{background:var(--wait-soft);color:var(--wait)}
+.status.bad{background:var(--bad-soft);color:var(--bad)}
+.status.busy{background:var(--stain-soft);color:var(--stain)}
+.ver{flex:0 0 auto;display:flex;align-items:center;padding:3px 10px 3px 8px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+main{max-width:880px;margin:0 auto;padding:0 0 calc(96px + env(safe-area-inset-bottom,0px))}
+.view{background:var(--sheet);padding:4px max(14px,env(safe-area-inset-right,0px)) 22px max(14px,env(safe-area-inset-left,0px))}
+@media (min-width:900px){main{padding-top:14px}.view{border:1px solid var(--rule);padding-left:22px;padding-right:22px}}
+h2{font-size:16px;line-height:1.25;font-weight:700;margin:22px 0 0;padding-top:9px;border-top:2px solid var(--ink)}
+.view>section:first-child>h2{margin-top:12px}
+p{margin:8px 0 0}
+.note{font-size:14px;line-height:1.45;color:var(--muted);margin:6px 0 0}
+.note b{color:var(--ink)}
+a{color:var(--stain)}
+</style>
+</head>
+<body>
+<noscript><p style="margin:16px">Diese Seite braucht JavaScript. Öffne sie im Browser über ihre https-Adresse.</p></noscript>
+
+<header class="band">
+  <nav class="tabs" role="tablist" aria-label="Ansichten">
+    <button type="button" class="tab" role="tab" id="tab-rec" data-view="rec" aria-controls="view-rec" aria-selected="true">Aufnahme</button>
+    <button type="button" class="tab" role="tab" id="tab-saved" data-view="saved" aria-controls="view-saved" aria-selected="false">Gespeichert<span class="n" id="n-saved"></span></button>
+    <button type="button" class="tab" role="tab" id="tab-info" data-view="info" aria-controls="view-info" aria-selected="false">Hinweise</button>
+  </nav>
+</header>
+<div class="statusrow">
+  <div class="status wait" id="status" role="status">Seite startet …</div>
+  <span class="ver" id="ver"></span>
+</div>
+<div class="msgline bad" id="notstarted" role="alert">Die Seite ist nicht gestartet: Ihr Programm wurde nicht ausgeführt. Lege alle Dateien des Pakets unverändert in denselben Ordner der Webseite und öffne sie über ihre https-Adresse.</div>
+
+<main>
+<style>
+dl.live{display:grid;grid-template-columns:minmax(0,1fr);margin:10px 0 0;border-top:1px solid var(--rule-soft)}
+dl.live>div{display:grid;grid-template-columns:6.4em minmax(0,1fr);gap:10px;padding:8px 0;border-bottom:1px solid var(--rule-soft)}
+dl.live dt{color:var(--muted);font-size:14px;padding-top:1px}
+dl.live dd{margin:0;font-size:16px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+dl.live dd.warn{color:var(--wait);font-weight:600}
+dl.live dd.bad{color:var(--bad);font-weight:600}
+dl.live dd small{display:block;color:var(--muted);font-size:13px}
+.meter{margin-top:12px}
+.m-bar{position:relative;height:16px;border-radius:4px;background:var(--rule-soft);overflow:hidden}
+.m-bar i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--action)}
+.m-bar b{position:absolute;top:0;bottom:0;width:3px;left:0;background:var(--ink)}
+.m-bar.clip i{background:var(--bad)}
+.m-txt{margin-top:4px;font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
+.m-txt.bad{color:var(--bad);font-weight:700}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:10px 16px;border-radius:6px;border:1px solid var(--ink);background:var(--sheet);color:var(--ink);font-weight:650;font-size:16px;text-align:center;text-decoration:none}
+.btn.small{min-height:44px;padding:6px 12px;font-size:15px}
+.btn.primary{background:var(--action);border-color:var(--action);color:var(--action-ink)}
+.btn.danger{border-color:var(--bad);color:var(--bad)}
+.btn[disabled]{opacity:.5;cursor:default}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.btns .btn{flex:1 1 150px}
+.msgline{margin-top:10px;padding:9px 11px;border-radius:6px;font-size:15px;line-height:1.4;overflow-wrap:anywhere}
+.msgline.ok{background:var(--ok-soft);color:var(--ok)}
+.msgline.bad{background:var(--bad-soft);color:var(--bad)}
+.msgline.wait{background:var(--wait-soft);color:var(--wait)}
+</style>
+  <div class="view" id="view-rec" role="tabpanel" aria-labelledby="tab-rec">
+    <section>
+      <h2>Eingang</h2>
+      <dl class="live">
+        <div><dt>Ort</dt><dd id="v-pos">noch nicht freigegeben</dd></div>
+        <div><dt>Ausrichtung</dt><dd id="v-ori">noch nicht freigegeben</dd></div>
+        <div><dt>Mikrofon</dt><dd id="v-mic">noch nicht freigegeben</dd></div>
+        <div><dt>Filter laut Browser</dt><dd id="v-filt">–</dd></div>
+      </dl>
+      <div class="meter" aria-live="off">
+        <div class="m-bar" id="m-bar"><i id="m-rms"></i><b id="m-peak"></b></div>
+        <div class="m-txt" id="m-txt">Pegel: –</div>
+      </div>
+      <div class="btns">
+        <button type="button" class="btn primary" id="b-enable">Mikrofon, Standort und Kompass freigeben</button>
+        <button type="button" class="btn" id="b-reconnect" hidden>Mikrofon neu verbinden</button>
+      </div>
+      <div class="msgline" id="enable-msg" hidden></div>
+    </section>
+    <section id="sec-run" hidden>
+      <div class="run">
+        <div class="what" id="run-what">Aufnahme</div>
+        <div class="big" id="run-big">60</div>
+        <div class="prog"><i id="run-prog"></i></div>
+        <div class="hint" id="run-hint">Telefon nicht berühren.</div>
+      </div>
+    </section>
+
+<style>
+.row{display:grid;gap:10px;align-items:end;margin-top:12px}
+.c1{grid-template-columns:minmax(0,1fr)}
+.c3{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media (max-width:520px){.c3{grid-template-columns:repeat(2,minmax(0,1fr))}.c3>label:last-child{grid-column:1/-1}}
+label.f{display:flex;flex-direction:column;gap:5px;font-size:14px;font-weight:600;color:var(--muted)}
+select,input[type=text]{width:100%;min-height:48px;margin:0;padding:10px 11px;border:1px solid var(--rule);border-radius:6px;background:var(--field);color:var(--ink);font-size:17px;font-weight:400;font-variant-numeric:tabular-nums}
+select{padding-right:30px;-webkit-appearance:none;appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 17px) 52%,calc(100% - 11px) 52%;background-size:6px 6px;background-repeat:no-repeat}
+select:focus,input:focus{outline:3px solid var(--stain);outline-offset:1px;border-color:var(--stain)}
+label.check{display:flex;align-items:flex-start;gap:10px;margin-top:14px;font-size:15px;line-height:1.35}
+label.check input{width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var(--action)}
+</style>
+    <section id="sec-set">
+      <h2>Einstellungen</h2>
+      <div class="row c3">
+        <label class="f">Dauer
+          <select id="s-dur">
+            <option value="30">30 s</option>
+            <option value="60">1 min</option>
+            <option value="120">2 min</option>
+            <option value="300">5 min</option>
+          </select>
+        </label>
+        <label class="f">Startverzögerung
+          <select id="s-delay">
+            <option value="0">keine</option>
+            <option value="5">5 s</option>
+            <option value="10">10 s</option>
+            <option value="30">30 s</option>
+          </select>
+        </label>
+        <label class="f">Format der Datei
+          <select id="s-fmt">
+            <option value="f32">32 bit Gleitkomma</option>
+            <option value="i24">24 bit ganzzahlig</option>
+          </select>
+        </label>
+      </div>
+      <div class="row c1" id="row-dev" hidden>
+        <label class="f">Mikrofon
+          <select id="s-dev"></select>
+        </label>
+      </div>
+      <div class="row c1">
+        <label class="f">Notiz zur Aufnahme (wird in Datei und Tabelle geschrieben)
+          <input type="text" id="s-note" maxlength="300" autocomplete="off" placeholder="etwa Quelle, Wetter, Aufstellung">
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" id="s-ua"> <span>Gerätetyp und Betriebssystem in den Metadaten vermerken</span></label>
+      <p class="note">Die Startverzögerung lässt Zeit, das Telefon abzulegen: Berühren erzeugt tieffrequente Störungen.</p>
+    </section>
+
+<style>
+.run{margin-top:14px;padding:16px;border:2px solid var(--action);border-radius:8px;text-align:center}
+.run .big{font-size:52px;line-height:1.05;font-weight:750;font-variant-numeric:tabular-nums}
+.run .what{font-size:17px;font-weight:650;margin-top:4px}
+.run .hint{font-size:15px;color:var(--muted);margin-top:6px}
+.prog{height:10px;margin-top:12px;border-radius:5px;background:var(--rule-soft);overflow:hidden}
+.prog i{display:block;height:100%;width:0;background:var(--action)}
+</style>
+
+<style>
+.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);margin-top:6px;max-width:100%}
+.seg button{min-height:44px;padding:6px 10px;border:1px solid var(--rule);background:var(--field);font-weight:600;font-size:15px;white-space:nowrap}
+.seg button+button{border-left:0}
+.seg button:first-child{border-radius:6px 0 0 6px}
+.seg button:last-child{border-radius:0 6px 6px 0}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
+.ctl{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:10px;align-items:end}
+.ctl>div{display:flex;flex-direction:column;font-size:14px;color:var(--muted);font-weight:600}
+.fig{display:block;width:100%;margin-top:12px;background:#fff;border:1px solid var(--rule-soft);border-radius:4px}
+.facts{margin:10px 0 0;padding:0;list-style:none;font-size:14px;line-height:1.45;color:var(--muted)}
+.facts li{padding:2px 0;overflow-wrap:anywhere}
+.facts b{color:var(--ink);font-weight:650}
+audio{display:block;width:100%;margin-top:12px}
+.busyline{margin-top:12px;font-size:15px;color:var(--stain);font-weight:650}
+</style>
+    <section id="sec-res" hidden>
+      <h2 id="res-title">Ergebnis</h2>
+      <ul class="facts" id="res-facts"></ul>
+      <div class="msgline wait" id="res-warn" hidden></div>
+      <div class="ctl">
+        <div>Frequenzen bis
+          <span class="seg" id="g-range" role="group" aria-label="Frequenzen bis">
+            <button type="button" data-v="100">100 Hz</button><button type="button" data-v="200">200 Hz</button><button type="button" data-v="500">500 Hz</button><button type="button" data-v="2000">2000 Hz</button><button type="button" data-v="0">alle</button>
+          </span>
+        </div>
+        <div>Farbumfang
+          <span class="seg" id="g-dyn" role="group" aria-label="Farbumfang">
+            <button type="button" data-v="40">40 dB</button><button type="button" data-v="60">60 dB</button><button type="button" data-v="80">80 dB</button>
+          </span>
+        </div>
+      </div>
+      <div class="busyline" id="res-busy" hidden>Rechne …</div>
+      <canvas class="fig" id="fig" role="img" aria-label="Spektrogramm und mittleres Spektrum der Aufnahme"></canvas>
+      <audio id="player" controls preload="metadata"></audio>
+      <div class="btns">
+        <button type="button" class="btn primary" id="b-share">In Dateien sichern</button>
+      </div>
+      <p class="note" id="share-note">Sichert die Aufnahme (WAV), das Bild und die Tabellenzeile. Auf dem iPhone: im Menü „In Dateien sichern“ wählen.</p>
+    </section>
+  </div>
+
+<style>
+.recs{list-style:none;margin:12px 0 0;padding:0;border-top:1px solid var(--rule-soft)}
+.rec{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:start;padding:12px 0;border-bottom:1px solid var(--rule-soft)}
+.rec .t{font-weight:700;font-size:17px;font-variant-numeric:tabular-nums}
+.rec .sz{font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rec .meta{grid-column:1/-1;font-size:14px;color:var(--muted);overflow-wrap:anywhere}
+.rec .acts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.empty{margin-top:18px;padding:18px;border:1px dashed var(--rule);border-radius:6px;color:var(--muted);text-align:center}
+</style>
+  <div class="view" id="view-saved" role="tabpanel" aria-labelledby="tab-saved" hidden>
+    <section>
+      <h2>Auf diesem Telefon gespeichert</h2>
+      <p class="note" id="store-note">Jede Aufnahme bleibt hier, bis du sie löschst. Sichere sie zusätzlich in der Dateien-App: Löscht man die Website-Daten des Browsers, ist auch diese Liste weg.</p>
+      <div class="btns">
+        <button type="button" class="btn" id="b-table">Tabelle aller Aufnahmen sichern</button>
+      </div>
+      <ul class="recs" id="recs"></ul>
+      <div class="empty" id="recs-empty">Noch keine Aufnahme.</div>
+    </section>
+  </div>
+
+<style>
+.info h3{font-size:15px;margin:18px 0 0}
+.info ul{margin:6px 0 0;padding-left:20px;font-size:15px;line-height:1.45}
+.info li{margin:4px 0}
+dialog{border:1px solid var(--ink);border-radius:10px;padding:18px 18px 16px;width:min(92vw,470px);max-height:86vh;overflow:auto;background:var(--sheet);color:var(--ink);box-shadow:var(--shadow)}
+dialog::backdrop{background:rgba(10,12,15,.55)}
+dialog h2{border:0;margin:0;padding:0;font-size:18px}
+.toast{position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 62px);transform:translateX(-50%);z-index:60;max-width:calc(100vw - 28px);padding:11px 18px;border-radius:8px;background:var(--ink);color:var(--sheet);font-size:15px;font-weight:650;text-align:center;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .18s}
+.toast.on{opacity:1}
+.bar{position:fixed;left:0;right:0;bottom:0;z-index:25;background:var(--sheet);border-top:1px solid var(--rule);padding:10px max(14px,env(safe-area-inset-right,0px)) calc(10px + env(safe-area-inset-bottom,0px)) max(14px,env(safe-area-inset-left,0px))}
+.bar .in{max-width:852px;margin:0 auto;display:flex;gap:10px}
+.bar .btn{min-height:54px}
+.bar .btn.primary{flex:1 1 auto;font-size:18px}
+.bar .btn:not(.primary){flex:0 0 auto}
+</style>
+  <div class="view info" id="view-info" role="tabpanel" aria-labelledby="tab-info" hidden>
+    <section>
+      <h2>So nimmst du auf</h2>
+      <ul>
+        <li>Einmal „freigeben“ tippen und Mikrofon, Standort sowie Bewegung und Ausrichtung erlauben.</li>
+        <li>Telefon ablegen oder fest einspannen, die Oberkante in die gewünschte Richtung. Dann „Aufnahme starten“: nach der Startverzögerung läuft die Aufnahme.</li>
+        <li>Während der Aufnahme nicht berühren, Seite offen lassen. Der Bildschirm bleibt an, soweit das Telefon es erlaubt.</li>
+        <li>Danach mit „In Dateien sichern“ die WAV-Datei, das Bild und die Tabellenzeile in die Dateien-App legen.</li>
+      </ul>
+      <h3>Was gespeichert wird</h3>
+      <ul>
+        <li><b>WAV</b>: die Werte des Mikrofons so, wie der Browser sie liefert, unkomprimiert, ohne Filter dieser Seite. Ort, Zeit und Ausrichtung stehen auch in der Datei (Abschnitt INFO).</li>
+        <li><b>Ort</b>: Mitte (Median) aller Standortmessungen während der Aufnahme, mit Genauigkeit und Streuung.</li>
+        <li><b>Ausrichtung</b>: Kompass in Grad ab magnetisch Nord, im Uhrzeigersinn. Liegt das Telefon flach, zählt die Oberkante, steht es aufrecht, die Rückseite. Das Hauptmikrofon des iPhone sitzt an der Unterkante.</li>
+        <li><b>Zeit</b>: Uhr des Telefons, Beginn der Aufnahme auf etwa 0,1 s genau.</li>
+        <li><b>Tabelle</b>: Semikolon als Trennzeichen, Dezimalpunkt.</li>
+        <li><b>Speicher</b>: Safari und das Symbol auf dem Home-Bildschirm haben je eine eigene Liste. Am besten immer über das Symbol öffnen.</li>
+      </ul>
+      <h3>Grenzen</h3>
+      <ul>
+        <li>Das eingebaute Mikrofon liefert im Browser meist 48 000 Werte je Sekunde. Höhere Abtastraten gibt es nur mit einem externen Mikrofon, wenn das Telefon sie durchreicht.</li>
+        <li>Die Seite schaltet Echo-, Rausch- und Pegelautomatik ab und zeigt an, was der Browser davon bestätigt. Weitere Verarbeitung im Telefon und die untere Grenze des Mikrofons kann keine Webseite abschalten. Wie tief eine Aufnahme reicht, zeigt das mittlere Spektrum.</li>
+        <li>Die Pegel sind relativ zum Vollausschlag, nicht kalibriert.</li>
+        <li>Die Richtung einer Schallquelle kann ein einzelnes Telefon nicht bestimmen: Es gibt der Seite nur einen Kanal, und tiefe Töne sind viele Meter lang (100 Hz: 3,4 m; 20 Hz: 17 m).</li>
+        <li>Wind erzeugt starkes tieffrequentes Rauschen: Windschutz verwenden.</li>
+      </ul>
+      <h3>Spektrogramm</h3>
+      <ul>
+        <li>Leistungsdichte in dB, relativ. Für die Darstellung wird in jedem Fenster der Mittelwert abgezogen; die WAV-Datei bleibt unverändert.</li>
+        <li>Fenster nach Bereich: bis 200 Hz etwa 0,7 s (Auflösung etwa 1,5 Hz), bis 500 Hz 0,34 s, bis 2000 Hz 0,085 s, alle Frequenzen 0,02 s.</li>
+      </ul>
+      <p class="note" id="info-tech"></p>
+    </section>
+  </div>
+</main>
+
+<div class="bar">
+  <div class="in">
+    <button type="button" class="btn primary" id="b-start" disabled>Aufnahme starten</button>
+    <button type="button" class="btn" id="b-cancel" hidden>Abbrechen</button>
+  </div>
+</div>
+
+<dialog id="dlg">
+  <h2 id="dlg-title"></h2>
+  <p id="dlg-text"></p>
+  <div class="btns">
+    <button type="button" class="btn" id="dlg-no">Abbrechen</button>
+    <button type="button" class="btn primary" id="dlg-yes">Ja</button>
+  </div>
+</dialog>
+<div class="toast" id="toast" role="status"></div>
+<script src="app.js" defer></script>
+</body>
+</html>
