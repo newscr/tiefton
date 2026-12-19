@@ -4,7 +4,7 @@
    Zwischenspeicher, deren Name mit tiefton- beginnt. Aufnahmen gehen nie durch diese Datei. */
 'use strict';
 
-const CACHE = 'tiefton-v1.1.0';
+const CACHE = 'tiefton-v1.2.0';
 const SHELL = ['./', 'index.html', 'app.js', 'rec-worklet.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 function keyFor(u) { const x = new URL(u, self.location.href); return x.origin + x.pathname; }

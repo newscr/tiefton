@@ -304,7 +304,7 @@ dialog h2{border:0;margin:0;padding:0;font-size:18px}
         <li><b>Ort</b>: Mitte (Median) aller Standortmessungen während der Aufnahme, mit Genauigkeit und Streuung.</li>
         <li><b>Ausrichtung</b>: Kompass in Grad ab magnetisch Nord, im Uhrzeigersinn. Liegt das Telefon flach, zählt die Oberkante, steht es aufrecht, die Rückseite. Das Hauptmikrofon des iPhone sitzt an der Unterkante.</li>
         <li><b>Zeit</b>: Uhr des Telefons, Beginn der Aufnahme auf etwa 0,1 s genau.</li>
-        <li><b>Bodenschwingung</b>: alle Werte des Beschleunigungssensors (m/s², mit Schwerkraft) mit ihrer Zeit ab Beginn der Tonaufnahme, als eigene Tabelle (…_Schwingung.csv).</li>
+        <li><b>Bodenschwingung</b>: alle Werte des Beschleunigungssensors (m/s², mit Schwerkraft) mit ihrer Zeit ab Beginn der Tonaufnahme, dazu die drei Richtungen ohne Schwerkraft, als eigene Tabelle (…_Schwingung.csv).</li>
         <li><b>Tabelle</b>: Semikolon als Trennzeichen, Dezimalpunkt.</li>
         <li><b>Speicher</b>: Safari und das Symbol auf dem Home-Bildschirm haben je eine eigene Liste. Am besten immer über das Symbol öffnen.</li>
       </ul>
@@ -319,7 +319,8 @@ dialog h2{border:0;margin:0;padding:0;font-size:18px}
       <h3>Bodenschwingung</h3>
       <ul>
         <li>Der Beschleunigungssensor liefert im Browser auf dem iPhone etwa 60 Werte je Sekunde: Schwingungen bis etwa 30 Hz. Die Seite zeigt die tatsächliche Rate an.</li>
-        <li>„Senkrecht“ ist die Richtung der mittleren Schwerkraft während der Aufnahme; die Schwerkraft selbst wird für Bild und Kennzahlen abgezogen. Die gespeicherten Werte bleiben unverändert.</li>
+        <li>Drei Richtungen, getrennt dargestellt: senkrecht, Nord–Süd und Ost–West (Grad ab magnetisch Nord, über den Kompass). Ohne Kompass gelten die Richtungen am Telefon: längs zur Oberkante und quer. Verläufe mit gleichem Maßstab, Spektrogramme mit gleicher Farbskala; im mittleren Spektrum markiert ein Punkt, bei welcher Frequenz jede Richtung am stärksten ist.</li>
+        <li>Die Schwerkraft wird für Bild und Kennzahlen abgezogen. Die gespeicherten Rohwerte bleiben unverändert; die drei Richtungen stehen zusätzlich in der Tabelle (up, h1, h2).</li>
         <li>Das Telefon misst nur, was es selbst bewegt: flach auf festen Boden (Fels, Beton, festgetretene Erde), nicht auf Gras oder Laub; am besten beschweren oder festkleben. Wind am Telefon stört.</li>
         <li>Das Telefon erfasst deutliche Erschütterungen (Schritte, Fahrzeuge, Maschinen in der Nähe). Für schwache Bodenbewegungen ist sein Sensor zu unruhig; dafür braucht es ein Geofon oder Seismometer.</li>
       </ul>

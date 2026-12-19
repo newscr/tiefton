@@ -10,7 +10,7 @@
    Standortmessungen (Median), Speicher im Browser (IndexedDB), Offline-Kopie (sw.js). */
 'use strict';
 {
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const $ = id => document.getElementById(id);
 const UA = navigator.userAgent || '';
 const IS_IOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -99,13 +99,19 @@ function showView(v) {
      top_heading  wohin die Oberkante zeigt (wichtig, wenn das Telefon flach liegt)
    Nord ist magnetisch Nord, wie der Kompass des Geräts ihn liefert; die Missweisung wird nicht angebracht.
    iPhone und iPad liefern den Kompass als webkitCompassHeading, Android als „absolute“ Lage. */
+/* die Achsen des Geräts im Erdsystem (Ost, Nord, oben): die Spalten von Rz(alpha) Rx(beta) Ry(gamma) */
+function deviceFrame(alpha, beta, gamma) {
+  const a = alpha * RAD, b = beta * RAD, g = gamma * RAD;
+  const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
+  return {
+    right: [ca * cg - sa * sb * sg, sa * cg + ca * sb * sg, -cb * sg],
+    top: [-sa * cb, ca * cb, sb],
+    out: [ca * sg + sa * sb * cg, sa * sg - ca * sb * cg, cb * cg]                /* aus dem Bildschirm */
+  };
+}
 function orientationOf(alpha, beta, gamma, absolute) {
   const north = !!absolute && isNum(alpha);
-  const a = (north ? alpha : 0) * RAD, b = beta * RAD, g = gamma * RAD;
-  const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
-  const right = [ca * cg - sa * sb * sg, sa * cg + ca * sb * sg, -cb * sg];
-  const top = [-sa * cb, ca * cb, sb];
-  const out = [ca * sg + sa * sb * cg, sa * sg - ca * sb * cg, cb * cg];
+  const F = deviceFrame(north ? alpha : 0, beta, gamma), right = F.right, top = F.top, out = F.out;
   const lens = [-out[0], -out[1], -out[2]];
   const deg = x => x / RAD, clamp = x => Math.max(-1, Math.min(1, x));
   const o = {
@@ -147,6 +153,8 @@ function sensorEvent(e) {
   if (webkit || abs) Sensor.absAt = Date.now();
   const o = orientationOf(webkit ? norm360(360 - e.webkitCompassHeading) : e.alpha, e.beta, e.gamma, webkit || abs);
   o.ms = Date.now();
+  o.alpha0 = webkit ? norm360(360 - e.webkitCompassHeading) : e.alpha;
+  o.absolute = webkit || abs;
   o.raw = { alpha: round(e.alpha, 1), beta: round(e.beta, 1), gamma: round(e.gamma, 1), source: webkit ? 'webkitCompassHeading' : abs ? 'absolute' : 'relative' };
   if (webkit) {
     o.raw.compass_heading = round(e.webkitCompassHeading, 1);
@@ -220,11 +228,78 @@ function motionHelp() {
   if (Motion.state === 'denied') return IS_IOS ? 'Bewegung ist für diese Seite nicht erlaubt. Seite schließen (wegwischen), neu öffnen und „Erlauben“ wählen.' : 'Bewegungssensoren sind für diese Seite nicht erlaubt.';
   return 'Keine Werte vom Beschleunigungssensor.';
 }
-/* Bodenschwingung aus den Rohwerten: t in s ab Beginn der Tonaufnahme, x, y, z wie geliefert.
-   Senkrecht = Richtung der mittleren Schwerkraft. Mittel und Spitze kommen aus den Rohwerten selbst. Für Verlauf und
-   Spektrogramm kommt jeder Wert auf den nächsten Platz eines gleichmäßigen Rasters im mittleren Abstand der Werte (keine
-   Glättung); nur leere Plätze (Lücken) werden linear überbrückt. */
-function vibrationOf(t, x, y, z, dur) {
+/* Bodenschwingung in drei Richtungen.
+   Die Lage des Telefons während der Aufnahme (Mittel der Kompass- und Neigungswerte) dreht die Werte des
+   Beschleunigungssensors ins Erdsystem: senkrecht, Nord–Süd, Ost–West (magnetisch Nord). Ohne Kompass bleiben die
+   waagrechten Richtungen am Telefon: längs (Oberkante) und quer; die Lage kommt dann aus der Schwerkraft selbst.
+   Passt die Lage nicht zur gemessenen Schwerkraft, gilt ebenfalls das Telefon. Die Schwerkraft wird abgezogen
+   (Mittelwert jeder Richtung). Mittel und Spitze kommen aus den Rohwerten; für Verlauf, Spektrogramm und Spektrum
+   kommt jeder Wert auf den nächsten Platz eines gleichmäßigen Rasters (keine Glättung), nur Lücken werden linear überbrückt. */
+const VIB_COL = ['#D55E00', '#0072B2', '#009E73'];
+function oriMedian(list) {
+  const a = list.filter(o => o && isNum(o.alpha0) && o.raw && isNum(o.raw.beta) && isNum(o.raw.gamma));
+  if (!a.length) return null;
+  const abs = a.filter(o => o.absolute), use = abs.length >= a.length / 2 ? abs : a;
+  const cm = circMean(use.map(o => o.alpha0));
+  return { alpha: cm ? cm.m : 0, beta: median(use.map(o => o.raw.beta)), gamma: median(use.map(o => o.raw.gamma)), absolute: abs.length >= a.length / 2 && abs.length > 0 };
+}
+function vibDecompose(x, y, z, ori) {
+  const n = x.length;
+  let mx = 0, my = 0, mz = 0;
+  for (let i = 0; i < n; i++) { mx += x[i]; my += y[i]; mz += z[i]; }
+  mx /= n; my /= n; mz /= n;
+  const g = Math.hypot(mx, my, mz);
+  if (!(g > 0)) return null;
+  const scale = g > 0.5 && g < 2 ? 9.80665 : 1;               /* manche Geräte liefern g statt m/s² */
+  let F = null, sign = 1, frame = 'device', why = '';
+  if (ori && isNum(ori.beta) && isNum(ori.gamma)) {
+    const fr = deviceFrame(ori.absolute ? ori.alpha : 0, ori.beta, ori.gamma);
+    const up = mx * fr.right[2] + my * fr.top[2] + mz * fr.out[2];
+    if (Math.abs(Math.abs(up) - g) < 0.15 * g) { F = fr; sign = up >= 0 ? 1 : -1; frame = ori.absolute ? 'magnetic' : 'device'; }
+    else why = 'Lage aus Kompass und Neigung passt nicht zum Beschleunigungssensor';
+  }
+  if (!F) F = deviceFrame(0, Math.asin(Math.max(-1, Math.min(1, my / g))) / RAD, Math.atan2(-mx / g, mz / g) / RAD);
+  const flat = Math.abs(F.out[2]) > 0.5;
+  const names = frame === 'magnetic' ? ['senkrecht', 'Nord–Süd', 'Ost–West'] : ['senkrecht', flat ? 'längs' : 'vorn–hinten', 'quer'];
+  const up = new Float64Array(n), h1 = new Float64Array(n), h2 = new Float64Array(n), k = sign * scale;
+  for (let i = 0; i < n; i++) {
+    h2[i] = k * (x[i] * F.right[0] + y[i] * F.top[0] + z[i] * F.out[0]);      /* Ost, ohne Kompass quer */
+    h1[i] = k * (x[i] * F.right[1] + y[i] * F.top[1] + z[i] * F.out[1]);      /* Nord, ohne Kompass längs */
+    up[i] = k * (x[i] * F.right[2] + y[i] * F.top[2] + z[i] * F.out[2]);
+  }
+  [up, h1, h2].forEach(a => { let m = 0; for (let i = 0; i < n; i++) m += a[i]; m /= n; for (let i = 0; i < n; i++) a[i] -= m; });
+  return { comps: [up, h1, h2], names: names, frame: frame, why: why, scale: scale, units: scale === 1 ? 'm/s2' : 'g', g: g * scale };
+}
+/* mittleres Spektrum nach Welch (Hann, 50 %) ohne Pausen, für die kurzen Reihen der Bodenschwingung */
+function psdSync(v, fs, N) {
+  while (N > v.length && N > 16) N >>= 1;
+  const hop = N / 2, nseg = v.length >= N ? Math.floor((v.length - N) / hop) + 1 : 1, w = hann(N);
+  let U = 0;
+  for (let i = 0; i < N; i++) U += w[i] * w[i];
+  const acc = new Float64Array(N / 2 + 1), re = new Float64Array(N), im = new Float64Array(N), pp = [0, 0];
+  for (let s = 0; s < nseg; s += 2) {
+    loadFrame(v, s * hop, N, w, re);
+    if (s + 1 < nseg) loadFrame(v, (s + 1) * hop, N, w, im); else im.fill(0);
+    fft(re, im);
+    for (let k = 0; k <= N / 2; k++) { pairPower(re, im, N, k, pp); acc[k] += pp[0] + (s + 1 < nseg ? pp[1] : 0); }
+  }
+  const p = new Float64Array(N / 2 + 1);
+  for (let k = 0; k <= N / 2; k++) p[k] = acc[k] / nseg * ((k === 0 || k === N / 2) ? 1 : 2) / (fs * U);
+  return { N: N, df: fs / N, nseg: nseg, p: p };
+}
+function fillGaps(v, have) {
+  let prev = -1;
+  for (let k = 0; k < v.length; k++) {
+    if (!have[k]) continue;
+    if (prev < 0) { for (let j = 0; j < k; j++) v[j] = v[k]; }
+    else if (k - prev > 1) { for (let j = prev + 1; j < k; j++) v[j] = v[prev] + (v[k] - v[prev]) * (j - prev) / (k - prev); }
+    prev = k;
+  }
+  if (prev >= 0) for (let j = prev + 1; j < v.length; j++) v[j] = v[prev];
+}
+/* t in s ab Beginn der Tonaufnahme, x, y, z wie geliefert; ori: Lage während der Aufnahme (oder null);
+   pre: schon zerlegte Richtungen (aus einer gespeicherten Tabelle) */
+function vibrationOf(t, x, y, z, dur, ori, pre) {
   const n = t.length;
   if (n < 30) return null;
   const dts = [];
@@ -233,58 +308,56 @@ function vibrationOf(t, x, y, z, dur) {
   if (!dt) return null;
   const meanDt = dts.reduce((p, q) => p + q, 0) / dts.length;
   const sdDt = Math.sqrt(dts.reduce((p, q) => p + (q - meanDt) ** 2, 0) / dts.length);
-  let mx = 0, my = 0, mz = 0;
-  for (let i = 0; i < n; i++) { mx += x[i]; my += y[i]; mz += z[i]; }
-  mx /= n; my /= n; mz /= n;
-  const g = Math.hypot(mx, my, mz);
-  if (!(g > 0)) return null;
-  const scale = g > 0.5 && g < 2 ? 9.80665 : 1;               /* manche Geräte liefern g statt m/s² */
-  const ux = mx / g, uy = my / g, uz = mz / g;
-  const vr = new Float64Array(n);
-  let mv = 0, sqH = 0;
-  for (let i = 0; i < n; i++) {
-    const d = x[i] * ux + y[i] * uy + z[i] * uz;
-    vr[i] = (d - g) * scale; mv += vr[i];
-    sqH += ((x[i] - d * ux) ** 2 + (y[i] - d * uy) ** 2 + (z[i] - d * uz) ** 2) * scale * scale;
-  }
-  mv /= n;
-  let sq = 0, pk = 0;
-  for (let i = 0; i < n; i++) { vr[i] -= mv; sq += vr[i] * vr[i]; if (Math.abs(vr[i]) > pk) pk = Math.abs(vr[i]); }
-  /* gleichmäßiges Raster */
+  const dec = pre || vibDecompose(x, y, z, ori);
+  if (!dec) return null;
   const fs = 1 / dt, m = Math.max(2, Math.floor(Math.min(dur, t[n - 1]) * fs) + 1);
-  const v = new Float32Array(m), have = new Uint8Array(m);
+  const slot = new Int32Array(n).fill(-1), have = new Uint8Array(m);
   let lost = 0;
   for (let i = 0; i < n; i++) {
     const k = Math.round(t[i] * fs);
     if (k < 0 || k >= m) continue;
     if (have[k]) { lost++; continue; }
-    v[k] = vr[i]; have[k] = 1;
+    have[k] = 1; slot[i] = k;
   }
-  let prev = -1, filled = 0;
-  for (let k = 0; k < m; k++) {
-    if (!have[k]) continue;
-    if (prev < 0) { for (let j = 0; j < k; j++) v[j] = v[k]; filled += k; }
-    else if (k - prev > 1) { for (let j = prev + 1; j < k; j++) v[j] = v[prev] + (v[k] - v[prev]) * (j - prev) / (k - prev); filled += k - prev - 1; }
-    prev = k;
-  }
-  if (prev >= 0) { for (let j = prev + 1; j < m; j++) v[j] = v[prev]; filled += m - prev - 1; }
-  return { fs: fs, v: v, rate: 1 / dt, n: n, gaps: dts.filter(d => d > 3 * dt).length, sdDtMs: sdDt * 1000, filled: filled, lost: lost,
-    rms: Math.sqrt(sq / n), peak: pk, rmsH: Math.sqrt(sqH / n), scale: scale, units: scale === 1 ? 'm/s2' : 'g', g: g * scale };
+  let filled = 0;
+  for (let k = 0; k < m; k++) if (!have[k]) filled++;
+  const comp = dec.comps.map((a, j) => {
+    let sq = 0, pk = 0;
+    for (let i = 0; i < n; i++) { sq += a[i] * a[i]; if (Math.abs(a[i]) > pk) pk = Math.abs(a[i]); }
+    const v = new Float32Array(m);
+    for (let i = 0; i < n; i++) if (slot[i] >= 0) v[slot[i]] = a[i];
+    fillGaps(v, have);
+    const psd = psdSync(v, fs, pow2(fs * 4.3));
+    let kb = -1, pb = -1;
+    for (let k = Math.max(1, Math.ceil(0.5 / psd.df)); k < psd.p.length; k++) if (psd.p[k] > pb) { pb = psd.p[k]; kb = k; }
+    return { name: dec.names[j], color: VIB_COL[j], raw: a, v: v, rms: Math.sqrt(sq / n), peak: pk, psd: psd, fmax: kb > 0 ? kb * psd.df : null };
+  });
+  let strongest = 0;
+  comp.forEach((c, j) => { if (c.rms > comp[strongest].rms) strongest = j; });
+  return { fs: fs, rate: 1 / dt, n: n, gaps: dts.filter(d => d > 3 * dt).length, sdDtMs: sdDt * 1000, lost: lost, filled: filled,
+    frame: dec.frame, why: dec.why || '', names: dec.names, scale: dec.scale, units: dec.units, g: dec.g, comp: comp, strongest: strongest };
 }
-function vibCsvText(t, x, y, z, scale) {
-  const rows = ['t_s;ax_ms2;ay_ms2;az_ms2'];
-  for (let i = 0; i < t.length; i++) rows.push(t[i].toFixed(5) + ';' + String(x[i] * scale) + ';' + String(y[i] * scale) + ';' + String(z[i] * scale));
+function vibCsvText(t, x, y, z, vib) {
+  const s = vib.scale, c = vib.comp, rows = ['t_s;ax_ms2;ay_ms2;az_ms2;up_ms2;h1_ms2;h2_ms2'];
+  for (let i = 0; i < t.length; i++) {
+    rows.push(t[i].toFixed(6) + ';' + String(x[i] * s) + ';' + String(y[i] * s) + ';' + String(z[i] * s) + ';' +
+      c[0].raw[i].toPrecision(6) + ';' + c[1].raw[i].toPrecision(6) + ';' + c[2].raw[i].toPrecision(6));
+  }
   return rows.join('\n') + '\n';
 }
 function parseVibCsv(text) {
-  const t = [], x = [], y = [], z = [];
+  const r = { t: [], x: [], y: [], z: [], up: [], h1: [], h2: [] };
+  let seven = true;
   String(text || '').split(/\r?\n/).slice(1).forEach(line => {
     const p = line.split(';');
     if (p.length < 4) return;
     const a = p.map(Number);
-    if (a.slice(0, 4).every(isNum)) { t.push(a[0]); x.push(a[1]); y.push(a[2]); z.push(a[3]); }
+    if (!a.slice(0, 4).every(isNum)) return;
+    r.t.push(a[0]); r.x.push(a[1]); r.y.push(a[2]); r.z.push(a[3]);
+    if (p.length >= 7 && a.slice(4, 7).every(isNum)) { r.up.push(a[4]); r.h1.push(a[5]); r.h2.push(a[6]); } else seven = false;
   });
-  return { t: t, x: x, y: y, z: z };
+  r.has3 = seven && r.up.length === r.t.length && r.t.length > 0;
+  return r;
 }
 
 /* Lage in Worten: flach liegend zählt die Oberkante, aufrecht die Rückseite */
@@ -748,8 +821,8 @@ async function finish() {
         if (tt < -0.05 || tt > durS + 0.05) continue;
         t.push(tt); x.push(b[i * 4 + 1]); y.push(b[i * 4 + 2]); z.push(b[i * 4 + 3]);
       }
-      vib = vibrationOf(t, x, y, z, durS);
-      if (vib) vibCsv = vibCsvText(t, x, y, z, vib.scale);
+      vib = vibrationOf(t, x, y, z, durS, oriMedian(run.ori));
+      if (vib) vibCsv = vibCsvText(t, x, y, z, vib);
     }
     run.motion = null;
     const meta = await buildMeta(run, ch, start, end, chNote, vib);
@@ -765,6 +838,12 @@ async function finish() {
 }
 
 /* ------------------------------------------------------------------ Metadaten und Tabelle */
+function vibNum(vib, j, what) {
+  if (!vib || !vib.comp[j]) return null;
+  const v = vib.comp[j][what];
+  if (!isNum(v)) return null;
+  return what === 'fmax' ? round(v, 2) : Number(v.toPrecision(4));
+}
 function vibNoteOf(run, vib) {
   if (vib) return '';
   if (run.vib === 'off') return 'abgeschaltet';
@@ -801,8 +880,12 @@ async function buildMeta(run, ch, start, end, chNote, vib) {
     peak_dbfs: round(dbOf(st.peak), 2), rms_dbfs: round(dbOf(st.rms), 2), dc_offset: isNum(st.dc) ? Number(st.dc.toExponential(3)) : null, clipped_samples: st.clipped,
     vib_file: vib ? id + '_Schwingung.csv' : '', vib_samples: vib ? vib.n : 0, vib_rate_hz: vib ? round(vib.rate, 2) : null,
     vib_interval_ms: vib && isNum(Motion.ival) ? round(Motion.ival, 2) : null, vib_timing_sd_ms: vib ? round(vib.sdDtMs, 2) : null, vib_gaps: vib ? vib.gaps : null,
-    vib_rms_vertical_ms2: vib ? Number(vib.rms.toPrecision(4)) : null, vib_peak_vertical_ms2: vib ? Number(vib.peak.toPrecision(4)) : null,
-    vib_rms_horizontal_ms2: vib ? Number(vib.rmsH.toPrecision(4)) : null, vib_gravity_ms2: vib ? round(vib.g, 3) : null, vib_units_raw: vib ? vib.units : '',
+    vib_frame: vib ? vib.frame : '', vib_frame_note: vib ? vib.why : '',
+    vib_up_rms_ms2: vibNum(vib, 0, 'rms'), vib_up_peak_ms2: vibNum(vib, 0, 'peak'), vib_up_fmax_hz: vibNum(vib, 0, 'fmax'),
+    vib_h1_name: vib ? vib.names[1] : '', vib_h1_rms_ms2: vibNum(vib, 1, 'rms'), vib_h1_peak_ms2: vibNum(vib, 1, 'peak'), vib_h1_fmax_hz: vibNum(vib, 1, 'fmax'),
+    vib_h2_name: vib ? vib.names[2] : '', vib_h2_rms_ms2: vibNum(vib, 2, 'rms'), vib_h2_peak_ms2: vibNum(vib, 2, 'peak'), vib_h2_fmax_hz: vibNum(vib, 2, 'fmax'),
+    vib_strongest: vib ? vib.names[vib.strongest] : '',
+    vib_gravity_ms2: vib ? round(vib.g, 3) : null, vib_units_raw: vib ? vib.units : '',
     vib_note: vibNoteOf(run, vib),
     interrupted: run.interrupted || '',
     note: run.note || '',
@@ -820,8 +903,10 @@ const COLS = ['file_wav', 'start_local', 'start_utc', 'utc_offset', 'duration_s'
   'altitude_m', 'altitude_accuracy_m', 'top_heading_deg', 'back_heading_deg', 'tilt_deg', 'roll_deg', 'heading_spread_deg', 'compass_accuracy_deg',
   'compass_north', 'orientation_readings', 'orientation_source', 'device_beta_deg', 'device_gamma_deg', 'compass_heading_deg',
   'peak_dbfs', 'rms_dbfs', 'dc_offset', 'clipped_samples',
-  'vib_file', 'vib_samples', 'vib_rate_hz', 'vib_interval_ms', 'vib_timing_sd_ms', 'vib_gaps', 'vib_rms_vertical_ms2', 'vib_peak_vertical_ms2',
-  'vib_rms_horizontal_ms2', 'vib_gravity_ms2', 'vib_units_raw', 'vib_note', 'interrupted', 'note', 'channels_note', 'mic_sample_rate_hz', 'capture_path',
+  'vib_file', 'vib_samples', 'vib_rate_hz', 'vib_interval_ms', 'vib_timing_sd_ms', 'vib_gaps', 'vib_frame', 'vib_frame_note',
+  'vib_up_rms_ms2', 'vib_up_peak_ms2', 'vib_up_fmax_hz', 'vib_h1_name', 'vib_h1_rms_ms2', 'vib_h1_peak_ms2', 'vib_h1_fmax_hz',
+  'vib_h2_name', 'vib_h2_rms_ms2', 'vib_h2_peak_ms2', 'vib_h2_fmax_hz', 'vib_strongest',
+  'vib_gravity_ms2', 'vib_units_raw', 'vib_note', 'interrupted', 'note', 'channels_note', 'mic_sample_rate_hz', 'capture_path',
   'duration_set_s', 'delay_s', 'time_zone', 'device', 'app_version'];
 function csvCell(v) {
   if (v === null || v === undefined) return '';
@@ -1047,15 +1132,20 @@ function ticks(lo, hi, n) {
   return { v: out, step: s };
 }
 function decOf(step) { return step >= 1 ? 0 : Math.min(3, Math.ceil(-Math.log10(step) - 1e-9)); }
-function spectroImage(an, dyn) {
-  const key = 'img' + dyn;
-  if (an[key]) return an[key];
-  const nT = an.nT, nb = an.nb, data = an.data;
-  const sample = [], every = Math.max(1, Math.floor(nT * Math.max(1, nb - 1) / 40000));
+/* oberes Ende der Farbskala: 99,5 % der Werte liegen darunter, damit ein einzelner Stoß die Skala nicht verdirbt */
+function spectroHi(an) {
+  if (isNum(an.hi995)) return an.hi995;
+  const nT = an.nT, nb = an.nb, data = an.data, sample = [], every = Math.max(1, Math.floor(nT * Math.max(1, nb - 1) / 40000));
   let cnt = 0;
   for (let i = 0; i < nT; i++) for (let k = 1; k < nb; k++) { if (cnt++ % every === 0) sample.push(data[i * nb + k]); }
   sample.sort((p, q) => p - q);
-  const hi = sample.length ? sample[Math.min(sample.length - 1, Math.floor(sample.length * 0.995))] : 0, lo = hi - dyn;
+  an.hi995 = sample.length ? sample[Math.min(sample.length - 1, Math.floor(sample.length * 0.995))] : 0;
+  return an.hi995;
+}
+function spectroImage(an, dyn, hiFixed) {
+  const hi = isNum(hiFixed) ? hiFixed : spectroHi(an), lo = hi - dyn, key = 'img' + dyn + '_' + hi.toFixed(3);
+  if (an[key]) return an[key];
+  const nT = an.nT, nb = an.nb, data = an.data;
   const cv = document.createElement('canvas');
   cv.width = nT; cv.height = nb;
   const g = cv.getContext('2d'), im = g.createImageData(nT, nb), d = im.data;
@@ -1069,23 +1159,25 @@ function spectroImage(an, dyn) {
   an[key] = { canvas: cv, lo: lo, hi: hi };
   return an[key];
 }
-/* Aufteilung: Spektrogramm des Tons, darunter (falls aufgenommen) Bodenschwingung als Verlauf und als
-   Spektrogramm, alle mit derselben Zeitachse, zuletzt das mittlere Spektrum des Tons */
+/* Aufteilung: Spektrogramm des Tons; darunter, falls aufgenommen, die Bodenschwingung in drei Richtungen (Verläufe,
+   Spektrogramme, alle mit derselben Zeitachse, und ihr mittleres Spektrum); zuletzt das mittlere Spektrum des Tons */
 function figLayout(W, f, nHead, hasVib) {
   const L = { f: f, pad: Math.round(f * 1.1), W: W };
   L.headH = nHead ? Math.round(f * 0.6 + nHead * f * 1.45 + f * 0.4) : 0;
   L.x0 = Math.round(f * 5.4);
   L.w = W - L.x0 - Math.round(f * 6.4);
+  const ex = !!nHead, H = (fr, minF) => Math.round(Math.max(L.w * fr, f * minF));
   let y = L.headH + Math.round(f * 2.1);
-  L.p1 = { y: y, h: Math.round(Math.max(L.w * (nHead ? 0.42 : 0.62), f * 15)) };
+  L.p1 = { y: y, h: H(ex ? 0.42 : 0.62, 15) };
   y += L.p1.h + Math.round(f * 5.1);
   if (hasVib) {
-    L.pv = { y: y, h: Math.round(Math.max(L.w * (nHead ? 0.11 : 0.2), f * 6)) };
-    y += L.pv.h + Math.round(f * 2.4);
-    L.ps = { y: y, h: Math.round(Math.max(L.w * (nHead ? 0.18 : 0.34), f * 10)) };
-    y += L.ps.h + Math.round(f * 5.1);
+    L.pt = []; L.pg = [];
+    for (let i = 0; i < 3; i++) { L.pt.push({ y: y, h: H(ex ? 0.065 : 0.13, 4.2) }); y += L.pt[i].h + Math.round(f * (i < 2 ? 0.6 : 2.6)); }
+    for (let i = 0; i < 3; i++) { L.pg.push({ y: y, h: H(ex ? 0.1 : 0.2, 6.5) }); y += L.pg[i].h + Math.round(f * (i < 2 ? 0.6 : 5.1)); }
+    L.pf = { y: y, h: H(ex ? 0.21 : 0.38, 10) };
+    y += L.pf.h + Math.round(f * 5.1);
   }
-  L.p2 = { y: y, h: Math.round(Math.max(L.w * (nHead ? 0.23 : 0.4), f * 10)) };
+  L.p2 = { y: y, h: H(ex ? 0.23 : 0.4, 10) };
   L.H = y + L.p2.h + Math.round(f * 3.4);
   return L;
 }
@@ -1110,11 +1202,8 @@ function drawFigure(g, L, an, wl, meta, dyn, head, vib, vsp) {
       y += Math.round(f * 1.45);
     });
   }
-  drawSpectro(g, L, an, dyn, L.p1, { title: 'Spektrogramm 0–' + fmt(an.top) + ' Hz', cb: 'dB (relativ)', dur: an.dur });
-  if (L.pv && vib && vsp) {
-    drawTrace(g, L, vib, L.pv, an.dur);
-    drawSpectro(g, L, vsp, dyn, L.ps, { title: 'Bodenschwingung 0–' + fmt(vsp.top) + ' Hz', cb: 'dB re (m/s²)²/Hz', dur: an.dur });
-  }
+  drawSpectro(g, L, an, dyn, L.p1, { title: 'Ton: Spektrogramm 0–' + fmt(an.top) + ' Hz', cb: 'dB (relativ)', dur: an.dur, details: true });
+  if (L.pt && vib && vsp) drawVib(g, L, vib, vsp, an.dur, dyn);
   drawSpectrum(g, L, wl, an);
   g.restore();
 }
@@ -1131,12 +1220,35 @@ function panelTitle(g, f, x0, w, y, title, details) {
   const fit = details.find(s => g.measureText(s).width <= room);
   if (fit) g.fillText(fit, x0 + w, y);
 }
+/* Beschriftung oben links im Feld, auf hellem Grund */
+function inLabel(g, f, x, y, text, color) {
+  g.save();
+  g.font = '600 ' + Math.round(f * 0.88) + 'px ' + FIG.font; g.textAlign = 'left'; g.textBaseline = 'top';
+  const tw = g.measureText(text).width;
+  g.fillStyle = 'rgba(255,255,255,0.88)'; g.fillRect(x + f * 0.3, y + f * 0.25, tw + f * 0.6, f * 1.25);
+  g.fillStyle = color || FIG.ink; g.fillText(text, x + f * 0.6, y + f * 0.42);
+  g.restore();
+}
+function drawColorbar(g, L, yTop, yBot, lo, hi, label) {
+  const f = L.f, h = yBot - yTop, cbx = L.x0 + L.w + Math.round(f * 0.8), cbw = Math.round(f * 1.0), dyn = hi - lo;
+  const gr = g.createLinearGradient(0, yBot, 0, yTop);
+  for (let i = 0; i <= 16; i++) gr.addColorStop(i / 16, rgbOf(Math.round(i / 16 * 255)));
+  g.fillStyle = gr; g.fillRect(cbx, yTop, cbw, h);
+  g.strokeStyle = FIG.ink; g.lineWidth = Math.max(1, f / 12); g.strokeRect(cbx, yTop, cbw, h);
+  g.fillStyle = FIG.text; g.font = Math.round(f * 0.92) + 'px ' + FIG.font; g.textAlign = 'left';
+  const tc = ticks(lo, hi, Math.max(3, Math.floor(h / (f * 2.6))));
+  tc.v.forEach(v => { const y = yTop + h * (1 - (v - lo) / dyn); g.beginPath(); g.moveTo(cbx + cbw, y); g.lineTo(cbx + cbw + f * 0.35, y); g.stroke(); g.fillText(fmt(v), cbx + cbw + f * 0.5, y + f * 0.33); });
+  vText(g, label, cbx + cbw + f * 4.4, yTop + h / 2, h, 'dB');
+}
+/* Spektrogramm in einem Feld. opt: title (mit details), label (im Feld), hi (feste Farbskala), timeLabels, colorbar, cb */
 function drawSpectro(g, L, an, dyn, box, opt) {
   const f = L.f, x0 = L.x0, y0 = box.y, w = L.w, h = box.h, dur = opt.dur || an.dur, top = an.top, lw = Math.max(1, f / 12);
-  const win = fmt(an.N / an.fs, an.N / an.fs < 0.1 ? 3 : 2) + ' s', res = fmt(an.df, an.df < 10 ? 2 : 0) + ' Hz';
-  panelTitle(g, f, x0, w, y0 - Math.round(f * 0.6), opt.title,
-    ['Fenster ' + win + ' · Auflösung ' + res + ' · Überlappung ' + fmt(100 * (1 - an.hop / an.N)) + ' %', 'Fenster ' + win + ' · Auflösung ' + res, win + ' · ' + res]);
-  const img = spectroImage(an, dyn);
+  if (opt.title) {
+    const win = fmt(an.N / an.fs, an.N / an.fs < 0.1 ? 3 : 2) + ' s', res = fmt(an.df, an.df < 10 ? 2 : 0) + ' Hz';
+    panelTitle(g, f, x0, w, y0 - Math.round(f * 0.6), opt.title,
+      ['Fenster ' + win + ' · Auflösung ' + res + ' · Überlappung ' + fmt(100 * (1 - an.hop / an.N)) + ' %', 'Fenster ' + win + ' · Auflösung ' + res, win + ' · ' + res]);
+  }
+  const img = spectroImage(an, dyn, opt.hi);
   const X = t => x0 + w * t / dur, Y = fr => y0 + h * (1 - fr / top);
   g.fillStyle = '#C9CED6'; g.fillRect(x0, y0, w, h);          /* grau: Rand ohne ganzes Fenster */
   g.save(); g.beginPath(); g.rect(x0, y0, w, h); g.clip();
@@ -1146,46 +1258,35 @@ function drawSpectro(g, L, an, dyn, box, opt) {
   g.drawImage(img.canvas, 0, 0, an.nT, an.nb, xa, ya, xb - xa, yb - ya);
   g.restore();
   g.strokeStyle = FIG.ink; g.lineWidth = lw; g.strokeRect(x0, y0, w, h);
-  /* Achsen */
   g.fillStyle = FIG.text; g.font = Math.round(f * 0.92) + 'px ' + FIG.font;
-  const tx = ticks(0, dur, Math.max(3, Math.floor(w / (f * 5.5))));
+  const tx = ticks(0, dur, Math.max(3, Math.floor(w / (f * 5.5)))), labels = opt.timeLabels !== false;
   g.textAlign = 'center';
-  tx.v.forEach(v => { const x = X(v); g.beginPath(); g.moveTo(x, y0 + h); g.lineTo(x, y0 + h + f * 0.4); g.stroke(); g.fillText(fmt(v, decOf(tx.step)), x, y0 + h + f * 1.45); });
-  g.fillText('Zeit (s)', x0 + w / 2, y0 + h + f * 2.75);
-  const ty = ticks(0, top, Math.max(3, Math.floor(h / (f * 2.6))));
+  tx.v.forEach(v => { const x = X(v); g.beginPath(); g.moveTo(x, y0 + h); g.lineTo(x, y0 + h + f * 0.4); g.stroke(); if (labels) g.fillText(fmt(v, decOf(tx.step)), x, y0 + h + f * 1.45); });
+  if (labels) g.fillText('Zeit (s)', x0 + w / 2, y0 + h + f * 2.75);
+  const ty = ticks(0, top, Math.max(2, Math.floor(h / (f * 2.6))));
   g.textAlign = 'right';
   ty.v.forEach(v => { const y = Y(v); g.beginPath(); g.moveTo(x0 - f * 0.4, y); g.lineTo(x0, y); g.stroke(); g.fillText(fmt(v, decOf(ty.step)), x0 - f * 0.6, y + f * 0.33); });
   vText(g, 'Frequenz (Hz)', x0 - f * 4.2, y0 + h / 2, h, 'Hz');
-  /* Farbskala */
-  const cbx = x0 + w + Math.round(f * 0.8), cbw = Math.round(f * 1.0);
-  const gr = g.createLinearGradient(0, y0 + h, 0, y0);
-  for (let i = 0; i <= 16; i++) gr.addColorStop(i / 16, rgbOf(Math.round(i / 16 * 255)));
-  g.fillStyle = gr; g.fillRect(cbx, y0, cbw, h); g.strokeRect(cbx, y0, cbw, h);
-  g.fillStyle = FIG.text; g.textAlign = 'left';
-  const tc = ticks(img.lo, img.hi, Math.max(3, Math.floor(h / (f * 2.6))));
-  tc.v.forEach(v => { const y = y0 + h * (1 - (v - img.lo) / dyn); g.beginPath(); g.moveTo(cbx + cbw, y); g.lineTo(cbx + cbw + f * 0.35, y); g.stroke(); g.fillText(fmt(v), cbx + cbw + f * 0.5, y + f * 0.33); });
-  vText(g, opt.cb, cbx + cbw + f * 4.4, y0 + h / 2, h, 'dB');
+  if (opt.label) inLabel(g, f, x0, y0, opt.label);
+  if (opt.colorbar !== false) drawColorbar(g, L, y0, y0 + h, img.lo, img.hi, opt.cb || 'dB');
 }
-/* Verlauf der senkrechten Bodenschwingung in m/s²: je Bildspalte kleinster und größter Wert, damit nichts verschluckt wird */
-function drawTrace(g, L, vib, box, dur) {
+/* Verlauf einer Richtung in m/s²: je Bildspalte kleinster und größter Wert, damit nichts verschluckt wird */
+function drawTrace(g, L, c, box, dur, A0, fs) {
   const f = L.f, x0 = L.x0, y0 = box.y, w = L.w, h = box.h, lw = Math.max(1, f / 12);
-  panelTitle(g, f, x0, w, y0 - Math.round(f * 0.6), 'Bodenschwingung senkrecht',
-    ['Mittel ' + fmtSig(vib.rms, 2) + ' m/s² · Spitze ' + fmtSig(vib.peak, 2) + ' m/s² · ' + fmt(round(vib.rate, 2)) + ' Werte je Sekunde',
-      'Mittel ' + fmtSig(vib.rms, 2) + ' · Spitze ' + fmtSig(vib.peak, 2) + ' m/s²']);
-  const A0 = vib.peak > 0 ? vib.peak * 1.05 : 1e-4, step = niceStep(2 * A0, 2), A = Math.ceil(A0 / step - 1e-9) * step;
+  const step = niceStep(2 * A0, 2), A = Math.ceil(A0 / step - 1e-9) * step;
   const X = t => x0 + w * t / dur, Y = v => y0 + h * (0.5 - v / (2 * A));
   g.save(); g.beginPath(); g.rect(x0, y0, w, h); g.clip();
   g.strokeStyle = FIG.grid; g.lineWidth = lw;
   g.beginPath(); g.moveTo(x0, Y(0)); g.lineTo(x0 + w, Y(0)); g.stroke();
-  g.strokeStyle = FIG.accent; g.lineWidth = Math.max(1, f / 10); g.lineJoin = 'round';
+  g.strokeStyle = c.color; g.lineWidth = Math.max(1, f / 10); g.lineJoin = 'round';
   g.beginPath();
-  const v = vib.v, n = v.length, fs = vib.fs;
+  const v = c.v, n = v.length;
   if (n / w > 1.5) {
     let col = null, mn = 0, mx = 0, last = null;
     const put = () => { if (col !== null) { g.moveTo(col + 0.5, Y(mx)); g.lineTo(col + 0.5, Y(mn) + 0.5); } };
     for (let i = 0; i < n; i++) {
-      const c = Math.floor(X(i / fs)), a = v[i];
-      if (c !== col) { put(); col = c; mn = mx = last === null ? a : last; }
+      const cc = Math.floor(X(i / fs)), a = v[i];
+      if (cc !== col) { put(); col = cc; mn = mx = last === null ? a : last; }
       if (a < mn) mn = a; if (a > mx) mx = a; last = a;
     }
     put();
@@ -1195,12 +1296,95 @@ function drawTrace(g, L, vib, box, dur) {
   g.stroke();
   g.restore();
   g.strokeStyle = FIG.ink; g.lineWidth = lw; g.strokeRect(x0, y0, w, h);
-  g.fillStyle = FIG.text; g.font = Math.round(f * 0.92) + 'px ' + FIG.font;
   const tx = ticks(0, dur, Math.max(3, Math.floor(w / (f * 5.5))));
-  tx.v.forEach(t => { const x = X(t); g.beginPath(); g.moveTo(x, y0 + h); g.lineTo(x, y0 + h + f * 0.4); g.stroke(); });
+  tx.v.forEach(t => { const x = X(t); g.beginPath(); g.moveTo(x, y0 + h); g.lineTo(x, y0 + h + f * 0.3); g.stroke(); });
+  g.fillStyle = FIG.text; g.font = Math.round(f * 0.8) + 'px ' + FIG.font; g.textAlign = 'right';
+  [[A, y0 + f * 0.7], [0, Y(0) + f * 0.3], [-A, y0 + h - f * 0.1]].forEach(p => { g.fillText(p[0] === 0 ? '0' : fmt(p[0], decOf(step)), x0 - f * 0.6, p[1]); });
+  inLabel(g, f, x0, y0, c.name + ' · Mittel ' + fmtSig(c.rms, 2) + ' m/s² · Spitze ' + fmtSig(c.peak, 2) + ' m/s²', c.color);
+}
+/* Bodenschwingung: drei Verläufe mit gleichem Maßstab, drei Spektrogramme mit gleicher Farbskala, ein mittleres Spektrum */
+function drawVib(g, L, vib, vsp, dur, dyn) {
+  const f = L.f, A0 = Math.max(1e-5, Math.max.apply(null, vib.comp.map(c => c.peak))) * 1.05;
+  panelTitle(g, f, L.x0, L.w, L.pt[0].y - Math.round(f * 0.6), 'Bodenschwingung: Verlauf',
+    ['gleicher Maßstab für alle drei Richtungen · ' + fmt(round(vib.rate, 2)) + ' Werte je Sekunde', 'gleicher Maßstab', '']);
+  vib.comp.forEach((c, i) => drawTrace(g, L, c, L.pt[i], dur, A0, vib.fs));
+  g.fillStyle = FIG.text; g.font = Math.round(f * 0.92) + 'px ' + FIG.font;
+  vText(g, 'm/s²', L.x0 - f * 4.2, (L.pt[0].y + L.pt[2].y + L.pt[2].h) / 2, 9999);
+  const hi = Math.max.apply(null, vsp.map(spectroHi)), a0 = vsp[0];
+  panelTitle(g, f, L.x0, L.w, L.pg[0].y - Math.round(f * 0.6), 'Bodenschwingung: Spektrogramme',
+    ['gleiche Farbskala · Fenster ' + fmt(a0.N / a0.fs, 2) + ' s · Auflösung ' + fmt(a0.df, 2) + ' Hz', 'gleiche Farbskala', '']);
+  vsp.forEach((an, i) => drawSpectro(g, L, an, dyn, L.pg[i], { dur: dur, hi: hi, label: vib.comp[i].name, timeLabels: i === 2, colorbar: false }));
+  drawColorbar(g, L, L.pg[0].y, L.pg[2].y + L.pg[2].h, hi - dyn, hi, 'dB re (m/s²)²/Hz');
+  drawVibSpectrum(g, L, vib, L.pf);
+}
+/* mittleres Spektrum der drei Richtungen, mit Markierung, wo jede am stärksten ist */
+function drawVibSpectrum(g, L, vib, box) {
+  const f = L.f, x0 = L.x0, y0 = box.y, w = L.w, h = box.h, lw = Math.max(1, f / 12);
+  const nyq = vib.fs / 2, P = vib.comp.map(c => c.psd), df = P[0].df, k0 = Math.max(1, Math.ceil(0.5 / df));
+  const X = fr => x0 + w * fr / nyq;
+  let vmax = -Infinity, vmin = Infinity;
+  const dbs = P.map(p => {
+    const d = new Float64Array(p.p.length);
+    for (let k = 0; k < d.length; k++) { d[k] = 10 * Math.log10(p.p[k] + 1e-30); if (k >= k0) { if (d[k] > vmax) vmax = d[k]; if (d[k] < vmin) vmin = d[k]; } }
+    return d;
+  });
+  let hi = Math.ceil((vmax + 3) / 10) * 10, lo = Math.floor((vmin - 3) / 10) * 10;
+  if (hi - lo > 80) lo = hi - 80;
+  if (hi - lo < 30) lo = hi - 30;
+  const Y = v => y0 + h * (hi - Math.max(lo, Math.min(hi, v))) / (hi - lo);
+  panelTitle(g, f, x0, w, y0 - Math.round(f * 0.6), 'Bodenschwingung: mittleres Spektrum',
+    ['Mittel aus ' + fmt(P[0].nseg) + ' Fenstern zu ' + fmt(P[0].N / vib.fs, 2) + ' s · Auflösung ' + fmt(df, 2) + ' Hz', 'Auflösung ' + fmt(df, 2) + ' Hz', '']);
+  const tx = ticks(0, nyq, Math.max(3, Math.floor(w / (f * 4)))), ty = ticks(lo, hi, Math.max(3, Math.floor(h / (f * 2.4))));
+  g.save(); g.beginPath(); g.rect(x0, y0, w, h); g.clip();
+  g.strokeStyle = FIG.grid; g.lineWidth = lw;
+  tx.v.forEach(v => { const x = X(v); g.beginPath(); g.moveTo(x, y0); g.lineTo(x, y0 + h); g.stroke(); });
+  ty.v.forEach(v => { const y = Y(v); g.beginPath(); g.moveTo(x0, y); g.lineTo(x0 + w, y); g.stroke(); });
+  vib.comp.forEach((c, j) => {
+    g.strokeStyle = c.color; g.lineWidth = Math.max(1.2, f / 8); g.lineJoin = 'round';
+    g.beginPath();
+    for (let k = k0; k < dbs[j].length; k++) { const x = X(k * df), y = Y(dbs[j][k]); if (k === k0) g.moveTo(x, y); else g.lineTo(x, y); }
+    g.stroke();
+  });
+  const marks = [];
+  vib.comp.forEach((c, j) => {                       /* wo jede Richtung am stärksten ist */
+    if (!isNum(c.fmax)) return;
+    const k = Math.round(c.fmax / df), x = X(c.fmax), y = Y(dbs[j][k]);
+    marks.push([x, y]);
+    g.beginPath(); g.arc(x, y, f * 0.42, 0, 2 * Math.PI); g.fillStyle = c.color; g.fill();
+    g.lineWidth = Math.max(1.5, f / 7); g.strokeStyle = '#FFFFFF'; g.stroke();
+  });
+  g.restore();
+  g.strokeStyle = FIG.ink; g.lineWidth = lw; g.strokeRect(x0, y0, w, h);
+  g.fillStyle = FIG.text; g.font = Math.round(f * 0.92) + 'px ' + FIG.font; g.textAlign = 'center';
+  tx.v.forEach(v => { const x = X(v); g.beginPath(); g.moveTo(x, y0 + h); g.lineTo(x, y0 + h + f * 0.4); g.stroke(); g.fillText(fmt(v, decOf(tx.step)), x, y0 + h + f * 1.45); });
+  g.fillText('Frequenz (Hz)', x0 + w / 2, y0 + h + f * 2.75);
   g.textAlign = 'right';
-  [-A, 0, A].forEach(a => { const y = Y(a); g.beginPath(); g.moveTo(x0 - f * 0.4, y); g.lineTo(x0, y); g.stroke(); g.fillText(a === 0 ? '0' : fmt(a, decOf(step)), x0 - f * 0.6, y + f * 0.33); });
-  vText(g, 'm/s²', x0 - f * 4.2, y0 + h / 2, h, 'm/s²');
+  ty.v.forEach(v => { const y = Y(v); g.beginPath(); g.moveTo(x0 - f * 0.4, y); g.lineTo(x0, y); g.stroke(); g.fillText(fmt(v), x0 - f * 0.6, y + f * 0.33); });
+  vText(g, 'dB re (m/s²)²/Hz', x0 - f * 4.2, y0 + h / 2, h, 'dB');
+  /* Legende oben rechts: Mittel und Frequenz der größten Stärke, die stärkste Richtung fett */
+  g.save();
+  const fq = c => (isNum(c.fmax) ? fmt(c.fmax, 1) + ' Hz' : '–'), fs1 = Math.round(f * 0.85);
+  const long = vib.comp.map((c, j) => ({ c: c, text: c.name + ': Mittel ' + fmtSig(c.rms, 2) + ' m/s², am stärksten bei ' + fq(c), bold: j === vib.strongest }));
+  const short = vib.comp.map((c, j) => ({ c: c, text: c.name + ' ' + fmtSig(c.rms, 2) + ' m/s² · ' + fq(c), bold: j === vib.strongest }));
+  const widthOf = ls => { let m = 0; ls.forEach(l => { g.font = (l.bold ? '700 ' : '400 ') + fs1 + 'px ' + FIG.font; m = Math.max(m, g.measureText(l.text).width); }); return m; };
+  let lines = long, tw = widthOf(long);
+  if (tw + f * 2.6 >= w * 0.98) { lines = short; tw = widthOf(short); }   /* schmaler Bildschirm: kurze Legende */
+  const bw = tw + f * 2.6, bh = lines.length * f * 1.25 + f * 0.5, m4 = f * 0.4;
+  /* die erste Ecke, in der die Legende keinen Punkt verdeckt */
+  const corners = [[x0 + w - bw - m4, y0 + m4], [x0 + m4, y0 + m4], [x0 + w - bw - m4, y0 + h - bh - m4], [x0 + m4, y0 + h - bh - m4]];
+  const free = corners.find(cn => !marks.some(mk => mk[0] > cn[0] - f && mk[0] < cn[0] + bw + f && mk[1] > cn[1] - f && mk[1] < cn[1] + bh + f)) || corners[0];
+  const bx = free[0], by = free[1];
+  if (bw < w * 0.98) {
+    g.fillStyle = 'rgba(255,255,255,0.9)'; g.fillRect(bx, by, bw, bh);
+    g.strokeStyle = FIG.grid; g.lineWidth = lw; g.strokeRect(bx, by, bw, bh);
+    lines.forEach((l, i) => {
+      const yy = by + f * 0.25 + (i + 0.5) * f * 1.25;
+      g.strokeStyle = l.c.color; g.lineWidth = Math.max(1.5, f / 7); g.beginPath(); g.moveTo(bx + f * 0.4, yy); g.lineTo(bx + f * 1.6, yy); g.stroke();
+      g.font = (l.bold ? '700 ' : '400 ') + fs1 + 'px ' + FIG.font; g.fillStyle = FIG.ink; g.textAlign = 'left'; g.textBaseline = 'middle';
+      g.fillText(l.text, bx + f * 2.0, yy);
+    });
+  }
+  g.restore();
 }
 function drawSpectrum(g, L, wl, an) {
   const f = L.f, x0 = L.x0, y0 = L.p2.y, w = L.w, h = L.p2.h, lw = Math.max(1, f / 12);
@@ -1225,7 +1409,7 @@ function drawSpectrum(g, L, wl, an) {
   if (hi - lo < 30) lo = hi - 30;
   const Y = v => y0 + h * (hi - Math.max(lo, Math.min(hi, v))) / (hi - lo);
   const win = fmt(wl.N / wl.fs, 2) + ' s', res = fmt(df, 2) + ' Hz';
-  panelTitle(g, f, x0, w, y0 - Math.round(f * 0.6), 'Mittleres Spektrum',
+  panelTitle(g, f, x0, w, y0 - Math.round(f * 0.6), 'Ton: mittleres Spektrum',
     ['Mittel aus ' + fmt(wl.nseg) + ' Fenstern zu ' + win + ' · Auflösung ' + res, fmt(wl.nseg) + ' Fenster zu ' + win + ' · ' + res, win + ' · ' + res]);
   g.save(); g.beginPath(); g.rect(x0, y0, w, h); g.clip();
   if (an && an.fmax > 0 && an.top > fLo) { g.fillStyle = FIG.shade; g.fillRect(x0, y0, X(an.top) - x0, h); }
@@ -1294,13 +1478,26 @@ function warningsOf(m) {
   if (!m.orientation_readings) w.push('Keine Ausrichtung (kein Kompass).');
   else if (isNum(m.heading_spread_deg) && m.heading_spread_deg > 10) w.push('Das Telefon hat sich während der Aufnahme gedreht (bis ' + fmt(m.heading_spread_deg) + '°).');
   if (m.vib_note && m.vib_note !== 'abgeschaltet') w.push('Keine Bodenschwingung: ' + m.vib_note + '.');
+  if (m.vib_frame_note) w.push('Richtungen der Bodenschwingung am Telefon statt Nord und Ost: ' + m.vib_frame_note + '.');
   if (m.vib_gaps > 0) w.push('Bodenschwingung mit ' + fmt(m.vib_gaps) + (m.vib_gaps === 1 ? ' Lücke' : ' Lücken') + ' (überbrückt).');
   return w;
 }
+function vibParts(m) {
+  return [['senkrecht', m.vib_up_rms_ms2, m.vib_up_peak_ms2, m.vib_up_fmax_hz], [m.vib_h1_name, m.vib_h1_rms_ms2, m.vib_h1_peak_ms2, m.vib_h1_fmax_hz],
+    [m.vib_h2_name, m.vib_h2_rms_ms2, m.vib_h2_peak_ms2, m.vib_h2_fmax_hz]];
+}
 function vibLine(m) {
   if (!m.vib_samples) return m.vib_note ? 'nicht aufgenommen (' + m.vib_note + ')' : 'nicht aufgenommen';
-  return 'senkrecht Mittel ' + fmtSig(m.vib_rms_vertical_ms2, 2) + ' m/s², Spitze ' + fmtSig(m.vib_peak_vertical_ms2, 2) + ' m/s²; waagrecht Mittel ' +
-    fmtSig(m.vib_rms_horizontal_ms2, 2) + ' m/s² · ' + fmt(m.vib_rate_hz) + ' Werte je Sekunde';
+  if (!isNum(m.vib_up_rms_ms2)) return fmt(m.vib_rate_hz) + ' Werte je Sekunde';
+  return 'am stärksten ' + m.vib_strongest + ' · ' + vibParts(m).map(c => c[0] + ' ' + fmtSig(c[1], 2) + ' m/s² (Spitze ' + fmtSig(c[2], 2) +
+    ', am stärksten bei ' + fmt(c[3], 1) + ' Hz)').join(' · ') + ' · ' + (m.vib_frame === 'magnetic' ? 'Richtungen ab magnetisch Nord' : 'Richtungen am Telefon') +
+    ' · ' + fmt(m.vib_rate_hz) + ' Werte je Sekunde';
+}
+function vibHead(m) {
+  if (!m.vib_samples || !isNum(m.vib_up_rms_ms2)) return 'Bodenschwingung: ' + vibLine(m);
+  const c = vibParts(m).find(p => p[0] === m.vib_strongest) || vibParts(m)[0];
+  return 'Bodenschwingung: am stärksten ' + c[0] + ' (Mittel ' + fmtSig(c[1], 2) + ' m/s², Spitze ' + fmtSig(c[2], 2) + ' m/s², am stärksten bei ' + fmt(c[3], 1) +
+    ' Hz) · ' + (m.vib_frame === 'magnetic' ? 'Richtungen ab magnetisch Nord' : 'Richtungen am Telefon (ohne Kompass)');
 }
 function headLines(m) {
   const d = new Date(m.start_utc);
@@ -1310,7 +1507,7 @@ function headLines(m) {
     { text: 'Ausrichtung: ' + oriLine(m) },
     { text: 'Eingang: ' + inLine(m) },
     { text: 'Filter laut Browser: ' + filtLine(m) + ' · Datei: ' + m.file_wav },
-    { text: 'Bodenschwingung: ' + vibLine(m) }
+    { text: vibHead(m) }
   ];
   if (m.note) lines.push({ text: 'Notiz: ' + m.note });
   warningsOf(m).forEach(t => lines.push({ text: t, warn: true }));
@@ -1326,7 +1523,11 @@ async function analyse() {
   if (!V.wl) { setBusy('Rechne das mittlere Spektrum …'); V.wl = await welch(rec.ch[0], rec.rate, p => setBusy('Rechne das mittlere Spektrum … ' + Math.round(p * 100) + ' %')); }
   if (V.rec !== rec) return false;
   if (!V.an[key]) { setBusy('Rechne das Spektrogramm …'); V.an[key] = await spectrogram(rec.ch[0], rec.rate, S.range, p => setBusy('Rechne das Spektrogramm … ' + Math.round(p * 100) + ' %')); }
-  if (rec.vib && !V.vsp && V.rec === rec) V.vsp = await spectrogram(rec.vib.v, rec.vib.fs, 0, null, pow2(rec.vib.fs * 2.1));
+  if (rec.vib && !V.vsp && V.rec === rec) {
+    const out = [];
+    for (const c of rec.vib.comp) out.push(await spectrogram(c.v, rec.vib.fs, 0, null, pow2(rec.vib.fs * 2.1)));
+    if (V.rec === rec) V.vsp = out;
+  }
   setBusy('');
   return V.rec === rec;
 }
@@ -1513,7 +1714,7 @@ async function renderSaved() {
     const t = document.createElement('div'); t.className = 't'; t.textContent = dateText(new Date(m.start_utc));
     const sz = document.createElement('div'); sz.className = 'sz'; sz.textContent = fmt(m.duration_s, 0) + ' s · ' + mb((m.wav_bytes || 0) + (m.png_bytes || 0) + (m.vib_bytes || 0));
     const me = document.createElement('div'); me.className = 'meta';
-    me.textContent = posLine(m) + (m.vib_samples ? ' · Schwingung ' + fmtSig(m.vib_rms_vertical_ms2, 2) + ' m/s²' : '') + (m.note ? ' · ' + m.note : '') + (m.interrupted ? ' · unterbrochen' : '');
+    me.textContent = posLine(m) + (m.vib_samples && m.vib_strongest ? ' · Schwingung am stärksten ' + m.vib_strongest + ' (' + fmtSig(Math.max(m.vib_up_rms_ms2 || 0, m.vib_h1_rms_ms2 || 0, m.vib_h2_rms_ms2 || 0), 2) + ' m/s²)' : '') + (m.note ? ' · ' + m.note : '') + (m.interrupted ? ' · unterbrochen' : '');
     const acts = document.createElement('div'); acts.className = 'acts';
     const bOpen = document.createElement('button'); bOpen.type = 'button'; bOpen.className = 'btn small'; bOpen.textContent = 'Ansehen';
     const bSave = document.createElement('button'); bSave.type = 'button'; bSave.className = 'btn small primary'; bSave.textContent = Loaded.has(m.id) ? 'Jetzt sichern' : 'Sichern';
@@ -1542,7 +1743,13 @@ async function openSaved(m, btn) {
   try {
     const f = await loadSaved(m), buf = await f.wav.arrayBuffer(), d = decodeWav(buf);
     let vib = null;
-    if (f.vib) { const r = parseVibCsv(f.vib); vib = vibrationOf(r.t, r.x, r.y, r.z, d.ch[0].length / d.rate); }
+    if (f.vib) {
+      const r = parseVibCsv(f.vib);
+      const pre = r.has3 ? { comps: [Float64Array.from(r.up), Float64Array.from(r.h1), Float64Array.from(r.h2)],
+        names: ['senkrecht', m.vib_h1_name || 'waagrecht 1', m.vib_h2_name || 'waagrecht 2'], frame: m.vib_frame || 'device',
+        why: m.vib_frame_note || '', scale: 1, units: m.vib_units_raw || 'm/s2', g: m.vib_gravity_ms2 } : null;
+      vib = vibrationOf(r.t, r.x, r.y, r.z, d.ch[0].length / d.rate, null, pre);
+    }
     showView('rec');
     await openResult({ meta: m, wav: f.wav, ch: d.ch.slice(0, 1), rate: d.rate, vib: vib, vibCsv: f.vib }, false);
   } catch (e) { toast('Konnte nicht öffnen: ' + ((e && e.message) || e)); }
