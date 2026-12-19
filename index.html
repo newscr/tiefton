@@ -126,6 +126,7 @@ dl.live dd small{display:block;color:var(--muted);font-size:13px}
       <dl class="live">
         <div><dt>Ort</dt><dd id="v-pos">noch nicht freigegeben</dd></div>
         <div><dt>Ausrichtung</dt><dd id="v-ori">noch nicht freigegeben</dd></div>
+        <div><dt>Schwingung</dt><dd id="v-vib">noch nicht freigegeben</dd></div>
         <div><dt>Mikrofon</dt><dd id="v-mic">noch nicht freigegeben</dd></div>
         <div><dt>Filter laut Browser</dt><dd id="v-filt">–</dd></div>
       </dl>
@@ -196,6 +197,7 @@ label.check input{width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var
           <input type="text" id="s-note" maxlength="300" autocomplete="off" placeholder="etwa Quelle, Wetter, Aufstellung">
         </label>
       </div>
+      <label class="check"><input type="checkbox" id="s-vib"> <span>Bodenschwingung mit dem Beschleunigungssensor mitschreiben</span></label>
       <label class="check"><input type="checkbox" id="s-ua"> <span>Gerätetyp und Betriebssystem in den Metadaten vermerken</span></label>
       <p class="note">Die Startverzögerung lässt Zeit, das Telefon abzulegen: Berühren erzeugt tieffrequente Störungen.</p>
     </section>
@@ -247,7 +249,7 @@ audio{display:block;width:100%;margin-top:12px}
       <div class="btns">
         <button type="button" class="btn primary" id="b-share">In Dateien sichern</button>
       </div>
-      <p class="note" id="share-note">Sichert die Aufnahme (WAV), das Bild und die Tabellenzeile. Auf dem iPhone: im Menü „In Dateien sichern“ wählen.</p>
+      <p class="note" id="share-note">Sichert die Aufnahme (WAV), das Bild, die Tabellenzeile und die Werte der Bodenschwingung. Auf dem iPhone: im Menü „In Dateien sichern“ wählen.</p>
     </section>
   </div>
 
@@ -292,7 +294,7 @@ dialog h2{border:0;margin:0;padding:0;font-size:18px}
       <h2>So nimmst du auf</h2>
       <ul>
         <li>Einmal „freigeben“ tippen und Mikrofon, Standort sowie Bewegung und Ausrichtung erlauben.</li>
-        <li>Telefon ablegen oder fest einspannen, die Oberkante in die gewünschte Richtung. Dann „Aufnahme starten“: nach der Startverzögerung läuft die Aufnahme.</li>
+        <li>Telefon ablegen oder fest einspannen, die Oberkante in die gewünschte Richtung. Für die Bodenschwingung flach und direkt auf festen Boden legen, Bildschirm nach oben. Dann „Aufnahme starten“: nach der Startverzögerung läuft die Aufnahme.</li>
         <li>Während der Aufnahme nicht berühren, Seite offen lassen. Der Bildschirm bleibt an, soweit das Telefon es erlaubt.</li>
         <li>Danach mit „In Dateien sichern“ die WAV-Datei, das Bild und die Tabellenzeile in die Dateien-App legen.</li>
       </ul>
@@ -302,6 +304,7 @@ dialog h2{border:0;margin:0;padding:0;font-size:18px}
         <li><b>Ort</b>: Mitte (Median) aller Standortmessungen während der Aufnahme, mit Genauigkeit und Streuung.</li>
         <li><b>Ausrichtung</b>: Kompass in Grad ab magnetisch Nord, im Uhrzeigersinn. Liegt das Telefon flach, zählt die Oberkante, steht es aufrecht, die Rückseite. Das Hauptmikrofon des iPhone sitzt an der Unterkante.</li>
         <li><b>Zeit</b>: Uhr des Telefons, Beginn der Aufnahme auf etwa 0,1 s genau.</li>
+        <li><b>Bodenschwingung</b>: alle Werte des Beschleunigungssensors (m/s², mit Schwerkraft) mit ihrer Zeit ab Beginn der Tonaufnahme, als eigene Tabelle (…_Schwingung.csv).</li>
         <li><b>Tabelle</b>: Semikolon als Trennzeichen, Dezimalpunkt.</li>
         <li><b>Speicher</b>: Safari und das Symbol auf dem Home-Bildschirm haben je eine eigene Liste. Am besten immer über das Symbol öffnen.</li>
       </ul>
@@ -312,6 +315,13 @@ dialog h2{border:0;margin:0;padding:0;font-size:18px}
         <li>Die Pegel sind relativ zum Vollausschlag, nicht kalibriert.</li>
         <li>Die Richtung einer Schallquelle kann ein einzelnes Telefon nicht bestimmen: Es gibt der Seite nur einen Kanal, und tiefe Töne sind viele Meter lang (100 Hz: 3,4 m; 20 Hz: 17 m).</li>
         <li>Wind erzeugt starkes tieffrequentes Rauschen: Windschutz verwenden.</li>
+      </ul>
+      <h3>Bodenschwingung</h3>
+      <ul>
+        <li>Der Beschleunigungssensor liefert im Browser auf dem iPhone etwa 60 Werte je Sekunde: Schwingungen bis etwa 30 Hz. Die Seite zeigt die tatsächliche Rate an.</li>
+        <li>„Senkrecht“ ist die Richtung der mittleren Schwerkraft während der Aufnahme; die Schwerkraft selbst wird für Bild und Kennzahlen abgezogen. Die gespeicherten Werte bleiben unverändert.</li>
+        <li>Das Telefon misst nur, was es selbst bewegt: flach auf festen Boden (Fels, Beton, festgetretene Erde), nicht auf Gras oder Laub; am besten beschweren oder festkleben. Wind am Telefon stört.</li>
+        <li>Das Telefon erfasst deutliche Erschütterungen (Schritte, Fahrzeuge, Maschinen in der Nähe). Für schwache Bodenbewegungen ist sein Sensor zu unruhig; dafür braucht es ein Geofon oder Seismometer.</li>
       </ul>
       <h3>Spektrogramm</h3>
       <ul>

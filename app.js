@@ -10,7 +10,7 @@
    Standortmessungen (Median), Speicher im Browser (IndexedDB), Offline-Kopie (sw.js). */
 'use strict';
 {
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const $ = id => document.getElementById(id);
 const UA = navigator.userAgent || '';
 const IS_IOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -25,6 +25,7 @@ const yieldUI = () => new Promise(r => setTimeout(r, 0));
 
 /* ------------------------------------------------------------------ Hilfen */
 function fmt(x, d) { return isNum(x) ? x.toLocaleString(LOC, { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 }) : '–'; }
+function fmtSig(x, s) { return isNum(x) ? (x === 0 ? '0' : x.toLocaleString(LOC, { maximumSignificantDigits: s || 2 })) : '–'; }
 function fmtSigned(x, d) { return isNum(x) ? (x > 0 ? '+' : x < 0 ? '−' : '') + fmt(Math.abs(x), d) : '–'; }
 function pad(n, w) { return String(n).padStart(w || 2, '0'); }
 function median(xs) {
@@ -58,7 +59,7 @@ function coordText(lat, lon) { return fmt(Math.abs(lat), 6) + '° ' + (lat >= 0 
 
 /* ------------------------------------------------------------------ Einstellungen */
 const SKEY = 'tiefton.settings.v1';
-const S = { dur: 60, delay: 5, fmt: 'f32', ua: false, dev: '', range: 200, dyn: 60, note: '' };
+const S = { dur: 60, delay: 5, fmt: 'f32', ua: false, dev: '', range: 200, dyn: 60, note: '', vib: true };
 try {
   const j = JSON.parse(localStorage.getItem(SKEY) || '{}');
   Object.keys(S).forEach(k => { if (k in j && typeof j[k] === typeof S[k]) S[k] = j[k]; });
@@ -159,6 +160,133 @@ function sensorHelp() {
     : 'Bewegungssensoren sind für diese Seite nicht erlaubt. In den Einstellungen des Browsers erlauben, sonst fehlt die Ausrichtung.';
   return 'Dieses Gerät meldet keinen Kompass. Die Aufnahme geht trotzdem, nur ohne Ausrichtung.';
 }
+/* ------------------------------------------------------------------ Bodenschwingung (Beschleunigungssensor)
+   devicemotion liefert die Beschleunigung samt Schwerkraft in m/s², auf dem iPhone etwa 60 Werte je Sekunde:
+   Schwingungen bis etwa 30 Hz. Gespeichert werden die Werte so, wie der Browser sie liefert, mit ihrer Zeit ab Beginn
+   der Tonaufnahme. Für Bild und Kennzahlen wird daraus die senkrechte Schwingung gerechnet: der Anteil in Richtung
+   der mittleren Schwerkraft, ohne deren Mittelwert. Erlaubnis wie beim Kompass (iPhone: Bewegung und Ausrichtung). */
+const Motion = {
+  on: false, state: 'idle', since: 0, rec: null, live: [], last: 0, ival: null,
+  async start() {
+    if (this.on) return true;
+    if (typeof window.DeviceMotionEvent === 'undefined') { this.state = 'none'; return false; }
+    try {
+      if (typeof window.DeviceMotionEvent.requestPermission === 'function') {
+        const r = await window.DeviceMotionEvent.requestPermission();
+        if (r !== 'granted') { this.state = 'denied'; return false; }
+      }
+    } catch (e) { this.state = 'denied'; return false; }
+    if (this.on) return true;
+    window.addEventListener('devicemotion', motionEvent, true);
+    this.on = true; this.state = 'on'; this.since = Date.now();
+    return true;
+  }
+};
+function motionEvent(e) {
+  const a = e.accelerationIncludingGravity;
+  if (!a || !isNum(a.x) || !isNum(a.y) || !isNum(a.z)) return;
+  let t = e.timeStamp;
+  if (!isNum(t) || t <= 0) t = performance.now();
+  else if (t > 1e12) t -= performance.timeOrigin;              /* ältere Browser: Millisekunden seit 1970 */
+  Motion.last = Date.now();
+  if (isNum(e.interval) && e.interval > 0) Motion.ival = e.interval;
+  const L = Motion.live;
+  L.push(t, a.x, a.y, a.z);
+  if (L.length > 960) L.splice(0, L.length - 960);
+  const r = Motion.rec;
+  if (r) {
+    if ((r.n + 1) * 4 > r.buf.length) { const nb = new Float64Array(r.buf.length * 2); nb.set(r.buf); r.buf = nb; }
+    const k = r.n * 4;
+    r.buf[k] = t; r.buf[k + 1] = a.x; r.buf[k + 2] = a.y; r.buf[k + 3] = a.z;
+    r.n++;
+  }
+}
+/* Live: Werte je Sekunde und Unruhe (Streuung des Betrags der Beschleunigung) der letzten zwei Sekunden */
+function motionLive() {
+  const L = Motion.live, n = L.length / 4;
+  if (n < 10 || Date.now() - Motion.last > 1500) return null;
+  const tEnd = L[(n - 1) * 4];
+  let i0 = 0;
+  for (let i = n - 1; i >= 0; i--) { if (tEnd - L[i * 4] > 2000) { i0 = i + 1; break; } }
+  const m = [];
+  for (let i = i0; i < n; i++) m.push(Math.hypot(L[i * 4 + 1], L[i * 4 + 2], L[i * 4 + 3]));
+  if (m.length < 5) return null;
+  const span = (tEnd - L[i0 * 4]) / 1000, mean = m.reduce((p, q) => p + q, 0) / m.length;
+  const rms = Math.sqrt(m.reduce((p, q) => p + (q - mean) ** 2, 0) / m.length);
+  return { rate: span > 0 ? (m.length - 1) / span : null, rms: rms * (mean > 0.5 && mean < 2 ? 9.80665 : 1) };
+}
+function motionHelp() {
+  if (Motion.state === 'none') return 'Dieser Browser gibt der Seite keinen Beschleunigungssensor.';
+  if (Motion.state === 'denied') return IS_IOS ? 'Bewegung ist für diese Seite nicht erlaubt. Seite schließen (wegwischen), neu öffnen und „Erlauben“ wählen.' : 'Bewegungssensoren sind für diese Seite nicht erlaubt.';
+  return 'Keine Werte vom Beschleunigungssensor.';
+}
+/* Bodenschwingung aus den Rohwerten: t in s ab Beginn der Tonaufnahme, x, y, z wie geliefert.
+   Senkrecht = Richtung der mittleren Schwerkraft. Mittel und Spitze kommen aus den Rohwerten selbst. Für Verlauf und
+   Spektrogramm kommt jeder Wert auf den nächsten Platz eines gleichmäßigen Rasters im mittleren Abstand der Werte (keine
+   Glättung); nur leere Plätze (Lücken) werden linear überbrückt. */
+function vibrationOf(t, x, y, z, dur) {
+  const n = t.length;
+  if (n < 30) return null;
+  const dts = [];
+  for (let i = 1; i < n; i++) dts.push(t[i] - t[i - 1]);
+  const dt = median(dts.filter(d => d > 0));
+  if (!dt) return null;
+  const meanDt = dts.reduce((p, q) => p + q, 0) / dts.length;
+  const sdDt = Math.sqrt(dts.reduce((p, q) => p + (q - meanDt) ** 2, 0) / dts.length);
+  let mx = 0, my = 0, mz = 0;
+  for (let i = 0; i < n; i++) { mx += x[i]; my += y[i]; mz += z[i]; }
+  mx /= n; my /= n; mz /= n;
+  const g = Math.hypot(mx, my, mz);
+  if (!(g > 0)) return null;
+  const scale = g > 0.5 && g < 2 ? 9.80665 : 1;               /* manche Geräte liefern g statt m/s² */
+  const ux = mx / g, uy = my / g, uz = mz / g;
+  const vr = new Float64Array(n);
+  let mv = 0, sqH = 0;
+  for (let i = 0; i < n; i++) {
+    const d = x[i] * ux + y[i] * uy + z[i] * uz;
+    vr[i] = (d - g) * scale; mv += vr[i];
+    sqH += ((x[i] - d * ux) ** 2 + (y[i] - d * uy) ** 2 + (z[i] - d * uz) ** 2) * scale * scale;
+  }
+  mv /= n;
+  let sq = 0, pk = 0;
+  for (let i = 0; i < n; i++) { vr[i] -= mv; sq += vr[i] * vr[i]; if (Math.abs(vr[i]) > pk) pk = Math.abs(vr[i]); }
+  /* gleichmäßiges Raster */
+  const fs = 1 / dt, m = Math.max(2, Math.floor(Math.min(dur, t[n - 1]) * fs) + 1);
+  const v = new Float32Array(m), have = new Uint8Array(m);
+  let lost = 0;
+  for (let i = 0; i < n; i++) {
+    const k = Math.round(t[i] * fs);
+    if (k < 0 || k >= m) continue;
+    if (have[k]) { lost++; continue; }
+    v[k] = vr[i]; have[k] = 1;
+  }
+  let prev = -1, filled = 0;
+  for (let k = 0; k < m; k++) {
+    if (!have[k]) continue;
+    if (prev < 0) { for (let j = 0; j < k; j++) v[j] = v[k]; filled += k; }
+    else if (k - prev > 1) { for (let j = prev + 1; j < k; j++) v[j] = v[prev] + (v[k] - v[prev]) * (j - prev) / (k - prev); filled += k - prev - 1; }
+    prev = k;
+  }
+  if (prev >= 0) { for (let j = prev + 1; j < m; j++) v[j] = v[prev]; filled += m - prev - 1; }
+  return { fs: fs, v: v, rate: 1 / dt, n: n, gaps: dts.filter(d => d > 3 * dt).length, sdDtMs: sdDt * 1000, filled: filled, lost: lost,
+    rms: Math.sqrt(sq / n), peak: pk, rmsH: Math.sqrt(sqH / n), scale: scale, units: scale === 1 ? 'm/s2' : 'g', g: g * scale };
+}
+function vibCsvText(t, x, y, z, scale) {
+  const rows = ['t_s;ax_ms2;ay_ms2;az_ms2'];
+  for (let i = 0; i < t.length; i++) rows.push(t[i].toFixed(5) + ';' + String(x[i] * scale) + ';' + String(y[i] * scale) + ';' + String(z[i] * scale));
+  return rows.join('\n') + '\n';
+}
+function parseVibCsv(text) {
+  const t = [], x = [], y = [], z = [];
+  String(text || '').split(/\r?\n/).slice(1).forEach(line => {
+    const p = line.split(';');
+    if (p.length < 4) return;
+    const a = p.map(Number);
+    if (a.slice(0, 4).every(isNum)) { t.push(a[0]); x.push(a[1]); y.push(a[2]); z.push(a[3]); }
+  });
+  return { t: t, x: x, y: y, z: z };
+}
+
 /* Lage in Worten: flach liegend zählt die Oberkante, aufrecht die Rückseite */
 function poseText(tilt, top, back) {
   if (!isNum(tilt)) return 'keine Werte';
@@ -364,7 +492,10 @@ function onWorklet(e) {
   const m = e.data || {};
   if (m.type === 'lvl') onLevel(m.rms, m.peak, m.clip, m.channels);
   else if (m.type === 'start') {
-    if (R.phase === 'rec' && !R.startMs) { R.startMs = Date.now() - Math.max(0, A.ctx.currentTime - m.time) * 1000; R.nc = m.channels; }
+    if (R.phase === 'rec' && !R.startMs) {
+      const lag = Math.max(0, A.ctx.currentTime - m.time) * 1000;
+      R.startMs = Date.now() - lag; R.startPerf = performance.now() - lag; R.nc = m.channels;
+    }
   } else if (m.type === 'data') {
     if (R.phase === 'rec') { R.chunks.push(m.ch); R.got += m.n; R.lastData = Date.now(); }
   } else if (m.type === 'end') {
@@ -378,7 +509,7 @@ function onScript(e) {
   chans.forEach(a => { for (let i = 0; i < n; i++) { const x = a[i], ax = x < 0 ? -x : x; sq += x * x; if (ax > pk) pk = ax; if (ax >= 0.9999) cl++; } });
   onLevel(Math.sqrt(sq / (n * nc)), pk, cl, nc);
   if (R.phase === 'rec' && R.spOn && R.got < R.want) {
-    if (!R.startMs) { R.startMs = Date.now() - n / A.rate * 1000; R.nc = nc; }
+    if (!R.startMs) { R.startMs = Date.now() - n / A.rate * 1000; R.startPerf = performance.now() - n / A.rate * 1000; R.nc = nc; }
     const take = Math.min(n, R.want - R.got);
     R.chunks.push(chans.slice(0, R.nc).map(a => a.slice(0, take)));
     R.got += take; R.lastData = Date.now();
@@ -404,12 +535,14 @@ async function enableTap() {
   if (A.opening) return;
   if (A.ready) { unlockAudio(); keepAwake(true); setTimeout(() => { updateLive(); updateButtons(); }, 400); return; }
   /* alles im Tippen und ohne etwas davor abzuwarten: zuerst Bewegung und Ausrichtung (iPhone fragt nur jetzt), dann der Ton */
-  const sens = Sensor.start();
+  const sens = Sensor.start(), mot = S.vib ? Motion.start() : Promise.resolve(false);
   unlockAudio();
   keepAwake(true);
   A.opening = true; updateButtons(); showMsg('enable-msg', '');
-  let sensOk = false;
+  let sensOk = false, motOk = false;
   try { sensOk = await sens; } catch (e) { sensOk = false; }
+  try { motOk = await mot; } catch (e) { motOk = false; }
+  if (S.vib && !motOk && sensOk) { Motion.state = 'idle'; try { motOk = await Motion.start(); } catch (e) { motOk = false; } }  /* dieselbe Erlaubnis, jetzt erteilt */
   try { await openInput(S.dev); }
   catch (e) {
     A.opening = false; Geo.start();
@@ -462,6 +595,13 @@ function updateLive() {
     const noCompass = o.top_heading === null && o.heading === null && o.raw.source === 'relative';
     setLive('v-ori', poseText(o.tilt, o.top_heading, o.heading), noCompass ? 'nur Neigung, kein Kompass' : 'Grad ab magnetisch Nord' + (isNum(acc) ? ', Kompass ± ' + fmt(acc) + '°' : ''), isNum(acc) && acc > 20 ? 'warn' : '');
   }
+  /* Bodenschwingung */
+  const ml = motionLive();
+  if (!S.vib) setLive('v-vib', 'abgeschaltet', 'in den Einstellungen einschalten', '');
+  else if (Motion.state === 'none' || Motion.state === 'denied') setLive('v-vib', Motion.state === 'none' ? 'kein Sensor' : 'nicht erlaubt', motionHelp(), 'warn');
+  else if (!Motion.on) setLive('v-vib', 'noch nicht freigegeben', '', '');
+  else if (!ml) setLive('v-vib', Date.now() - Motion.since > 5000 ? 'keine Werte vom Gerät' : 'warte auf den Sensor …', Date.now() - Motion.since > 5000 ? motionHelp() : '', Date.now() - Motion.since > 5000 ? 'warn' : '');
+  else setLive('v-vib', 'Unruhe ' + fmtSig(ml.rms, 2) + ' m/s²', fmt(ml.rate) + ' Werte je Sekunde, Schwingungen bis etwa ' + fmt(ml.rate / 2) + ' Hz', '');
   /* Mikrofon */
   if (A.opening) setLive('v-mic', 'wird verbunden …', '', '');
   else if (!A.ready) setLive('v-mic', A.stream ? 'getrennt' : 'noch nicht freigegeben', '', A.stream ? 'warn' : '');
@@ -492,7 +632,7 @@ function updateButtons() {
   if (!A.ready) { eb.hidden = false; eb.disabled = A.opening; eb.textContent = A.opening ? 'Wird freigegeben …' : 'Mikrofon, Standort und Kompass freigeben'; }
   else if (A.ctx && A.ctx.state !== 'running') { eb.hidden = false; eb.disabled = false; eb.textContent = 'Ton starten (für den Pegel)'; }
   else eb.hidden = true;
-  ['s-dur', 's-delay', 's-fmt', 's-dev', 's-note', 's-ua'].forEach(id => { $(id).disabled = busy; });
+  ['s-dur', 's-delay', 's-fmt', 's-dev', 's-note', 's-ua', 's-vib'].forEach(id => { $(id).disabled = busy; });
   $('b-reconnect').disabled = busy;
   $('b-share').disabled = !V.files || busy;
 }
@@ -505,7 +645,8 @@ function startTap() {
   keepAwake(true);
   S.note = ($('s-note').value || '').trim(); saveS();
   R = { phase: 'countdown', dur: S.dur, delay: S.delay, fmt: S.fmt, ua: S.ua, note: S.note, until: Date.now() + S.delay * 1000,
-    chunks: [], got: 0, want: 0, nc: 0, startMs: 0, ori: [], clipSeen: 0, interrupted: '', spOn: false };
+    chunks: [], got: 0, want: 0, nc: 0, startMs: 0, startPerf: 0, ori: [], clipSeen: 0, interrupted: '', spOn: false,
+    vib: S.vib ? (Motion.on ? 'on' : Motion.state) : 'off', motion: null };
   $('sec-run').hidden = false;
   $('sec-run').scrollIntoView({ block: 'center', behavior: 'smooth' });
   R.timer = setInterval(runTick, 200);
@@ -535,6 +676,7 @@ function begin() {
   R.want = Math.round(R.dur * A.rate);
   R.lastData = Date.now();
   R.oriTimer = setInterval(() => { const o = Sensor.read(1000); if (o) R.ori.push(o); }, 200);
+  if (R.vib === 'on') Motion.rec = { buf: new Float64Array(4 * (Math.ceil(R.dur * 70) + 200)), n: 0 };
   if (A.path === 'worklet') A.node.port.postMessage({ cmd: 'start', frames: R.want });
   else R.spOn = true;
   setStatus('Aufnahme läuft', 'busy');
@@ -543,6 +685,7 @@ function begin() {
 function stopRun(run) {
   clearInterval(run.timer); clearInterval(run.oriTimer);
   run.spOn = false;
+  if (Motion.rec) { run.motion = Motion.rec; Motion.rec = null; }
   if (A.path === 'worklet' && A.node && A.node.port) { try { A.node.port.postMessage({ cmd: 'stop' }); } catch (e) { /* getrennt */ } }
 }
 function cancelTap() {
@@ -594,10 +737,25 @@ async function finish() {
     }
     const start = new Date(run.startMs || (run.endMs - n / A.rate * 1000));
     const end = new Date(start.getTime() + n / A.rate * 1000);
-    const meta = await buildMeta(run, ch, start, end, chNote);
+    /* Bodenschwingung: Werte ab Beginn der Tonaufnahme bis zu ihrem Ende */
+    let vib = null, vibCsv = '';
+    if (run.motion && run.motion.n) {
+      const b = run.motion.buf, durS = n / A.rate;
+      const sp = run.startPerf || (performance.now() - (Date.now() - run.endMs) - durS * 1000);
+      const t = [], x = [], y = [], z = [];
+      for (let i = 0; i < run.motion.n; i++) {
+        const tt = (b[i * 4] - sp) / 1000;
+        if (tt < -0.05 || tt > durS + 0.05) continue;
+        t.push(tt); x.push(b[i * 4 + 1]); y.push(b[i * 4 + 2]); z.push(b[i * 4 + 3]);
+      }
+      vib = vibrationOf(t, x, y, z, durS);
+      if (vib) vibCsv = vibCsvText(t, x, y, z, vib.scale);
+    }
+    run.motion = null;
+    const meta = await buildMeta(run, ch, start, end, chNote, vib);
     const wav = encodeWav(ch, A.rate, run.fmt, meta);
     meta.wav_bytes = wav.size;
-    await openResult({ meta: meta, wav: wav, ch: ch, rate: A.rate }, true);
+    await openResult({ meta: meta, wav: wav, ch: ch, rate: A.rate, vib: vib, vibCsv: vibCsv }, true);
   } catch (e) {
     setStatus('Fehler beim Auswerten: ' + ((e && e.message) || e), 'bad');
   }
@@ -607,7 +765,14 @@ async function finish() {
 }
 
 /* ------------------------------------------------------------------ Metadaten und Tabelle */
-async function buildMeta(run, ch, start, end, chNote) {
+function vibNoteOf(run, vib) {
+  if (vib) return '';
+  if (run.vib === 'off') return 'abgeschaltet';
+  if (run.vib === 'none') return 'kein Sensor';
+  if (run.vib === 'denied') return 'nicht erlaubt';
+  return 'keine Werte';
+}
+async function buildMeta(run, ch, start, end, chNote, vib) {
   const pos = posSummary(start.getTime(), end.getTime());
   const ori = oriSummary(run.ori);
   const st = sampleStats(ch);
@@ -634,6 +799,11 @@ async function buildMeta(run, ch, start, end, chNote) {
     device_beta_deg: ori ? round(ori.beta, 1) : null, device_gamma_deg: ori ? round(ori.gamma, 1) : null,
     compass_heading_deg: ori && ori.compass ? round(ori.compass.m, 1) : null,
     peak_dbfs: round(dbOf(st.peak), 2), rms_dbfs: round(dbOf(st.rms), 2), dc_offset: isNum(st.dc) ? Number(st.dc.toExponential(3)) : null, clipped_samples: st.clipped,
+    vib_file: vib ? id + '_Schwingung.csv' : '', vib_samples: vib ? vib.n : 0, vib_rate_hz: vib ? round(vib.rate, 2) : null,
+    vib_interval_ms: vib && isNum(Motion.ival) ? round(Motion.ival, 2) : null, vib_timing_sd_ms: vib ? round(vib.sdDtMs, 2) : null, vib_gaps: vib ? vib.gaps : null,
+    vib_rms_vertical_ms2: vib ? Number(vib.rms.toPrecision(4)) : null, vib_peak_vertical_ms2: vib ? Number(vib.peak.toPrecision(4)) : null,
+    vib_rms_horizontal_ms2: vib ? Number(vib.rmsH.toPrecision(4)) : null, vib_gravity_ms2: vib ? round(vib.g, 3) : null, vib_units_raw: vib ? vib.units : '',
+    vib_note: vibNoteOf(run, vib),
     interrupted: run.interrupted || '',
     note: run.note || '',
     device: run.ua ? UA : '',
@@ -649,7 +819,9 @@ const COLS = ['file_wav', 'start_local', 'start_utc', 'utc_offset', 'duration_s'
   'echo_cancellation', 'noise_suppression', 'auto_gain_control', 'latitude', 'longitude', 'gps_accuracy_m', 'gps_fixes', 'gps_spread_m', 'gps_age_s',
   'altitude_m', 'altitude_accuracy_m', 'top_heading_deg', 'back_heading_deg', 'tilt_deg', 'roll_deg', 'heading_spread_deg', 'compass_accuracy_deg',
   'compass_north', 'orientation_readings', 'orientation_source', 'device_beta_deg', 'device_gamma_deg', 'compass_heading_deg',
-  'peak_dbfs', 'rms_dbfs', 'dc_offset', 'clipped_samples', 'interrupted', 'note', 'channels_note', 'mic_sample_rate_hz', 'capture_path',
+  'peak_dbfs', 'rms_dbfs', 'dc_offset', 'clipped_samples',
+  'vib_file', 'vib_samples', 'vib_rate_hz', 'vib_interval_ms', 'vib_timing_sd_ms', 'vib_gaps', 'vib_rms_vertical_ms2', 'vib_peak_vertical_ms2',
+  'vib_rms_horizontal_ms2', 'vib_gravity_ms2', 'vib_units_raw', 'vib_note', 'interrupted', 'note', 'channels_note', 'mic_sample_rate_hz', 'capture_path',
   'duration_set_s', 'delay_s', 'time_zone', 'device', 'app_version'];
 function csvCell(v) {
   if (v === null || v === undefined) return '';
@@ -793,11 +965,10 @@ function pairPower(re, im, N, k, out2) {
 }
 const WIN_S = { 100: 0.68, 200: 0.68, 500: 0.34, 2000: 0.085, 0: 0.0213 };
 /* Spektrogramm bis fmax (0 = alle Frequenzen): Leistungsdichte in dB, einseitig, relativ zum Vollausschlag² je Hz */
-async function spectrogram(x, fs, fmax, progress) {
+async function spectrogram(x, fs, fmax, progress, forceN) {
   const total = x.length;
-  let N = pow2(fs * (WIN_S[fmax] || WIN_S[0]));
-  N = Math.max(256, Math.min(65536, N));
-  while (N > total && N > 256) N >>= 1;
+  let N = forceN || Math.max(256, Math.min(65536, pow2(fs * (WIN_S[fmax] || WIN_S[0]))));
+  while (N > total && N > 16) N >>= 1;
   const nyq = fs / 2, top = fmax > 0 ? Math.min(fmax, nyq) : nyq, df = fs / N;
   const nb = Math.min(N / 2, Math.ceil(top / df)) + 1;
   let hop = N / 4, nT = total >= N ? Math.floor((total - N) / hop) + 1 : 1;
@@ -898,17 +1069,24 @@ function spectroImage(an, dyn) {
   an[key] = { canvas: cv, lo: lo, hi: hi };
   return an[key];
 }
-function figLayout(W, f, nHead) {
-  const L = { f: f, pad: Math.round(f * 1.1) };
+/* Aufteilung: Spektrogramm des Tons, darunter (falls aufgenommen) Bodenschwingung als Verlauf und als
+   Spektrogramm, alle mit derselben Zeitachse, zuletzt das mittlere Spektrum des Tons */
+function figLayout(W, f, nHead, hasVib) {
+  const L = { f: f, pad: Math.round(f * 1.1), W: W };
   L.headH = nHead ? Math.round(f * 0.6 + nHead * f * 1.45 + f * 0.4) : 0;
   L.x0 = Math.round(f * 5.4);
   L.w = W - L.x0 - Math.round(f * 6.4);
-  L.y0 = L.headH + Math.round(f * 2.1);
-  L.h1 = Math.round(Math.max(L.w * (nHead ? 0.42 : 0.62), f * 15));
-  L.y1 = L.y0 + L.h1 + Math.round(f * 5.1);
-  L.h2 = Math.round(Math.max(L.w * (nHead ? 0.23 : 0.4), f * 10));
-  L.H = L.y1 + L.h2 + Math.round(f * 3.4);
-  L.W = W;
+  let y = L.headH + Math.round(f * 2.1);
+  L.p1 = { y: y, h: Math.round(Math.max(L.w * (nHead ? 0.42 : 0.62), f * 15)) };
+  y += L.p1.h + Math.round(f * 5.1);
+  if (hasVib) {
+    L.pv = { y: y, h: Math.round(Math.max(L.w * (nHead ? 0.11 : 0.2), f * 6)) };
+    y += L.pv.h + Math.round(f * 2.4);
+    L.ps = { y: y, h: Math.round(Math.max(L.w * (nHead ? 0.18 : 0.34), f * 10)) };
+    y += L.ps.h + Math.round(f * 5.1);
+  }
+  L.p2 = { y: y, h: Math.round(Math.max(L.w * (nHead ? 0.23 : 0.4), f * 10)) };
+  L.H = y + L.p2.h + Math.round(f * 3.4);
   return L;
 }
 function fitText(g, s, maxW) {
@@ -917,7 +1095,7 @@ function fitText(g, s, maxW) {
   while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (g.measureText(s.slice(0, mid) + ' …').width <= maxW) lo = mid; else hi = mid - 1; }
   return s.slice(0, lo) + ' …';
 }
-function drawFigure(g, L, an, wl, meta, dyn, head) {
+function drawFigure(g, L, an, wl, meta, dyn, head, vib, vsp) {
   const f = L.f;
   g.save();
   g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, L.W, L.H);
@@ -932,7 +1110,11 @@ function drawFigure(g, L, an, wl, meta, dyn, head) {
       y += Math.round(f * 1.45);
     });
   }
-  drawSpectro(g, L, an, dyn);
+  drawSpectro(g, L, an, dyn, L.p1, { title: 'Spektrogramm 0–' + fmt(an.top) + ' Hz', cb: 'dB (relativ)', dur: an.dur });
+  if (L.pv && vib && vsp) {
+    drawTrace(g, L, vib, L.pv, an.dur);
+    drawSpectro(g, L, vsp, dyn, L.ps, { title: 'Bodenschwingung 0–' + fmt(vsp.top) + ' Hz', cb: 'dB re (m/s²)²/Hz', dur: an.dur });
+  }
   drawSpectrum(g, L, wl, an);
   g.restore();
 }
@@ -949,10 +1131,10 @@ function panelTitle(g, f, x0, w, y, title, details) {
   const fit = details.find(s => g.measureText(s).width <= room);
   if (fit) g.fillText(fit, x0 + w, y);
 }
-function drawSpectro(g, L, an, dyn) {
-  const f = L.f, x0 = L.x0, y0 = L.y0, w = L.w, h = L.h1, dur = an.dur, top = an.top, lw = Math.max(1, f / 12);
+function drawSpectro(g, L, an, dyn, box, opt) {
+  const f = L.f, x0 = L.x0, y0 = box.y, w = L.w, h = box.h, dur = opt.dur || an.dur, top = an.top, lw = Math.max(1, f / 12);
   const win = fmt(an.N / an.fs, an.N / an.fs < 0.1 ? 3 : 2) + ' s', res = fmt(an.df, an.df < 10 ? 2 : 0) + ' Hz';
-  panelTitle(g, f, x0, w, y0 - Math.round(f * 0.6), 'Spektrogramm 0–' + fmt(top) + ' Hz',
+  panelTitle(g, f, x0, w, y0 - Math.round(f * 0.6), opt.title,
     ['Fenster ' + win + ' · Auflösung ' + res + ' · Überlappung ' + fmt(100 * (1 - an.hop / an.N)) + ' %', 'Fenster ' + win + ' · Auflösung ' + res, win + ' · ' + res]);
   const img = spectroImage(an, dyn);
   const X = t => x0 + w * t / dur, Y = fr => y0 + h * (1 - fr / top);
@@ -982,10 +1164,46 @@ function drawSpectro(g, L, an, dyn) {
   g.fillStyle = FIG.text; g.textAlign = 'left';
   const tc = ticks(img.lo, img.hi, Math.max(3, Math.floor(h / (f * 2.6))));
   tc.v.forEach(v => { const y = y0 + h * (1 - (v - img.lo) / dyn); g.beginPath(); g.moveTo(cbx + cbw, y); g.lineTo(cbx + cbw + f * 0.35, y); g.stroke(); g.fillText(fmt(v), cbx + cbw + f * 0.5, y + f * 0.33); });
-  vText(g, 'dB (relativ)', cbx + cbw + f * 4.4, y0 + h / 2, h, 'dB');
+  vText(g, opt.cb, cbx + cbw + f * 4.4, y0 + h / 2, h, 'dB');
+}
+/* Verlauf der senkrechten Bodenschwingung in m/s²: je Bildspalte kleinster und größter Wert, damit nichts verschluckt wird */
+function drawTrace(g, L, vib, box, dur) {
+  const f = L.f, x0 = L.x0, y0 = box.y, w = L.w, h = box.h, lw = Math.max(1, f / 12);
+  panelTitle(g, f, x0, w, y0 - Math.round(f * 0.6), 'Bodenschwingung senkrecht',
+    ['Mittel ' + fmtSig(vib.rms, 2) + ' m/s² · Spitze ' + fmtSig(vib.peak, 2) + ' m/s² · ' + fmt(round(vib.rate, 2)) + ' Werte je Sekunde',
+      'Mittel ' + fmtSig(vib.rms, 2) + ' · Spitze ' + fmtSig(vib.peak, 2) + ' m/s²']);
+  const A0 = vib.peak > 0 ? vib.peak * 1.05 : 1e-4, step = niceStep(2 * A0, 2), A = Math.ceil(A0 / step - 1e-9) * step;
+  const X = t => x0 + w * t / dur, Y = v => y0 + h * (0.5 - v / (2 * A));
+  g.save(); g.beginPath(); g.rect(x0, y0, w, h); g.clip();
+  g.strokeStyle = FIG.grid; g.lineWidth = lw;
+  g.beginPath(); g.moveTo(x0, Y(0)); g.lineTo(x0 + w, Y(0)); g.stroke();
+  g.strokeStyle = FIG.accent; g.lineWidth = Math.max(1, f / 10); g.lineJoin = 'round';
+  g.beginPath();
+  const v = vib.v, n = v.length, fs = vib.fs;
+  if (n / w > 1.5) {
+    let col = null, mn = 0, mx = 0, last = null;
+    const put = () => { if (col !== null) { g.moveTo(col + 0.5, Y(mx)); g.lineTo(col + 0.5, Y(mn) + 0.5); } };
+    for (let i = 0; i < n; i++) {
+      const c = Math.floor(X(i / fs)), a = v[i];
+      if (c !== col) { put(); col = c; mn = mx = last === null ? a : last; }
+      if (a < mn) mn = a; if (a > mx) mx = a; last = a;
+    }
+    put();
+  } else {
+    for (let i = 0; i < n; i++) { const x = X(i / fs), y = Y(v[i]); if (i) g.lineTo(x, y); else g.moveTo(x, y); }
+  }
+  g.stroke();
+  g.restore();
+  g.strokeStyle = FIG.ink; g.lineWidth = lw; g.strokeRect(x0, y0, w, h);
+  g.fillStyle = FIG.text; g.font = Math.round(f * 0.92) + 'px ' + FIG.font;
+  const tx = ticks(0, dur, Math.max(3, Math.floor(w / (f * 5.5))));
+  tx.v.forEach(t => { const x = X(t); g.beginPath(); g.moveTo(x, y0 + h); g.lineTo(x, y0 + h + f * 0.4); g.stroke(); });
+  g.textAlign = 'right';
+  [-A, 0, A].forEach(a => { const y = Y(a); g.beginPath(); g.moveTo(x0 - f * 0.4, y); g.lineTo(x0, y); g.stroke(); g.fillText(a === 0 ? '0' : fmt(a, decOf(step)), x0 - f * 0.6, y + f * 0.33); });
+  vText(g, 'm/s²', x0 - f * 4.2, y0 + h / 2, h, 'm/s²');
 }
 function drawSpectrum(g, L, wl, an) {
-  const f = L.f, x0 = L.x0, y0 = L.y1, w = L.w, h = L.h2, lw = Math.max(1, f / 12);
+  const f = L.f, x0 = L.x0, y0 = L.p2.y, w = L.w, h = L.p2.h, lw = Math.max(1, f / 12);
   const df = wl.df, nyq = wl.fs / 2, fLo = 1, lg0 = Math.log10(fLo), lg1 = Math.log10(nyq);
   const X = fr => x0 + w * (Math.log10(fr) - lg0) / (lg1 - lg0);
   /* je Bildspalte: Mittel (Leistung), kleinster und größter Wert */
@@ -1075,7 +1293,14 @@ function warningsOf(m) {
   else if (isNum(m.gps_accuracy_m) && m.gps_accuracy_m > 50) w.push('Standort ungenau (± ' + fmt(m.gps_accuracy_m) + ' m).');
   if (!m.orientation_readings) w.push('Keine Ausrichtung (kein Kompass).');
   else if (isNum(m.heading_spread_deg) && m.heading_spread_deg > 10) w.push('Das Telefon hat sich während der Aufnahme gedreht (bis ' + fmt(m.heading_spread_deg) + '°).');
+  if (m.vib_note && m.vib_note !== 'abgeschaltet') w.push('Keine Bodenschwingung: ' + m.vib_note + '.');
+  if (m.vib_gaps > 0) w.push('Bodenschwingung mit ' + fmt(m.vib_gaps) + (m.vib_gaps === 1 ? ' Lücke' : ' Lücken') + ' (überbrückt).');
   return w;
+}
+function vibLine(m) {
+  if (!m.vib_samples) return m.vib_note ? 'nicht aufgenommen (' + m.vib_note + ')' : 'nicht aufgenommen';
+  return 'senkrecht Mittel ' + fmtSig(m.vib_rms_vertical_ms2, 2) + ' m/s², Spitze ' + fmtSig(m.vib_peak_vertical_ms2, 2) + ' m/s²; waagrecht Mittel ' +
+    fmtSig(m.vib_rms_horizontal_ms2, 2) + ' m/s² · ' + fmt(m.vib_rate_hz) + ' Werte je Sekunde';
 }
 function headLines(m) {
   const d = new Date(m.start_utc);
@@ -1084,7 +1309,8 @@ function headLines(m) {
     { text: 'Ort: ' + posLine(m) },
     { text: 'Ausrichtung: ' + oriLine(m) },
     { text: 'Eingang: ' + inLine(m) },
-    { text: 'Filter laut Browser: ' + filtLine(m) + ' · Datei: ' + m.file_wav }
+    { text: 'Filter laut Browser: ' + filtLine(m) + ' · Datei: ' + m.file_wav },
+    { text: 'Bodenschwingung: ' + vibLine(m) }
   ];
   if (m.note) lines.push({ text: 'Notiz: ' + m.note });
   warningsOf(m).forEach(t => lines.push({ text: t, warn: true }));
@@ -1092,7 +1318,7 @@ function headLines(m) {
 }
 
 /* ------------------------------------------------------------------ Ergebnis zeigen */
-const V = { rec: null, an: {}, wl: null, files: null, url: '', busy: false };
+const V = { rec: null, an: {}, wl: null, vsp: null, files: null, url: '', busy: false };
 function setBusy(text) { const b = $('res-busy'); b.hidden = !text; b.textContent = text || ''; }
 function pngName(m, fmax) { return m.id + '_0-' + (fmax > 0 ? fmax : Math.round(m.sample_rate_hz / 2)) + 'Hz.png'; }
 async function analyse() {
@@ -1100,6 +1326,7 @@ async function analyse() {
   if (!V.wl) { setBusy('Rechne das mittlere Spektrum …'); V.wl = await welch(rec.ch[0], rec.rate, p => setBusy('Rechne das mittlere Spektrum … ' + Math.round(p * 100) + ' %')); }
   if (V.rec !== rec) return false;
   if (!V.an[key]) { setBusy('Rechne das Spektrogramm …'); V.an[key] = await spectrogram(rec.ch[0], rec.rate, S.range, p => setBusy('Rechne das Spektrogramm … ' + Math.round(p * 100) + ' %')); }
+  if (rec.vib && !V.vsp && V.rec === rec) V.vsp = await spectrogram(rec.vib.v, rec.vib.fs, 0, null, pow2(rec.vib.fs * 2.1));
   setBusy('');
   return V.rec === rec;
 }
@@ -1109,30 +1336,33 @@ function drawScreen() {
   const W = Math.max(280, Math.round(cv.clientWidth || cv.parentNode.clientWidth || 360));
   V.drawnW = W;
   const dpr = Math.min(3, window.devicePixelRatio || 1), f = W < 520 ? 11 : 12;
-  const L = figLayout(W, f, 0);
+  const vib = V.rec.vib && V.vsp ? V.rec.vib : null;
+  const L = figLayout(W, f, 0, !!vib);
   cv.width = Math.round(W * dpr); cv.height = Math.round(L.H * dpr); cv.style.height = L.H + 'px';
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  drawFigure(g, L, an, V.wl, V.rec.meta, S.dyn, null);
+  drawFigure(g, L, an, V.wl, V.rec.meta, S.dyn, null, vib, V.vsp);
 }
-function figurePng(rec, an, wl, dyn) {
-  const head = headLines(rec.meta), W = 1600, L = figLayout(W, 22, head.length);
+function figurePng(rec, an, wl, dyn, vsp) {
+  const vib = rec.vib && vsp ? rec.vib : null;
+  const head = headLines(rec.meta), W = 1600, L = figLayout(W, 22, head.length, !!vib);
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = L.H;
-  drawFigure(cv.getContext('2d'), L, an, wl, rec.meta, dyn, head);
+  drawFigure(cv.getContext('2d'), L, an, wl, rec.meta, dyn, head, vib, vsp);
   return new Promise((res, rej) => cv.toBlob(b => (b ? res(b) : rej(new Error('Bild nicht erstellt'))), 'image/png'));
 }
-/* die drei Dateien zum Sichern: vorab bereitlegen, denn vor navigator.share darf nichts abgewartet werden */
+/* die Dateien zum Sichern: vorab bereitlegen, denn vor navigator.share darf nichts abgewartet werden */
 async function prepareFiles() {
   const rec = V.rec, an = V.an[String(S.range)];
   V.files = null; updateButtons();
-  const png = await figurePng(rec, an, V.wl, S.dyn);
+  const png = await figurePng(rec, an, V.wl, S.dyn, V.vsp);
   if (V.rec !== rec) return null;
   V.files = [
     new File([rec.wav], rec.meta.file_wav, { type: 'audio/wav' }),
     new File([png], pngName(rec.meta, S.range), { type: 'image/png' }),
     new File([csvTable([rec.meta])], rec.meta.id + '.csv', { type: 'text/csv' })
   ];
+  if (rec.vibCsv && rec.meta.vib_file) V.files.push(new File([rec.vibCsv], rec.meta.vib_file, { type: 'text/csv' }));
   updateButtons();
   return png;
 }
@@ -1146,7 +1376,8 @@ function fillFacts(m) {
     ['Eingang', inLine(m)],
     ['Filter laut Browser', filtLine(m)],
     ['Pegel', 'Spitze ' + fmt(m.peak_dbfs, 1) + ' dB, Mittel ' + fmt(m.rms_dbfs, 1) + ' dB (relativ zum Vollausschlag)'],
-    ['Datei', m.file_wav + (m.wav_bytes ? ' · ' + mb(m.wav_bytes) : '')]
+    ['Bodenschwingung', vibLine(m)],
+    ['Datei', m.file_wav + (m.wav_bytes ? ' · ' + mb(m.wav_bytes) : '') + (m.vib_file ? ' · ' + m.vib_file : '')]
   ];
   if (m.note) rows.push(['Notiz', m.note]);
   if (m.channels_note) rows.push(['Kanäle', m.channels_note]);
@@ -1156,7 +1387,7 @@ function fillFacts(m) {
 }
 function markSeg(id, val) { Array.from($(id).children).forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.v) === val))); }
 async function openResult(rec, fresh) {
-  V.rec = rec; V.an = {}; V.wl = null; V.files = null;
+  V.rec = rec; V.an = {}; V.wl = null; V.vsp = null; V.files = null;
   if (V.url) { URL.revokeObjectURL(V.url); V.url = ''; }
   $('sec-res').hidden = false;
   $('res-title').textContent = (fresh ? 'Ergebnis: ' : 'Gespeichert: ') + dateText(new Date(rec.meta.start_utc));
@@ -1170,7 +1401,7 @@ async function openResult(rec, fresh) {
   const png = await prepareFiles();
   if (fresh && png) {
     try {
-      await Store.put(rec.meta, rec.wav, png, pngName(rec.meta, S.range));
+      await Store.put(rec.meta, rec.wav, png, pngName(rec.meta, S.range), rec.vibCsv || '');
       setStatus('Auf diesem Telefon gespeichert. Mit „In Dateien sichern“ in die Dateien-App legen.', 'ok');
       requestPersist();
     } catch (e) { setStatus('Nicht auf dem Telefon gespeichert (' + ((e && e.message) || e) + '). Jetzt „In Dateien sichern“!', 'bad'); }
@@ -1249,18 +1480,19 @@ const Store = {
   },
   async init() { try { if (!window.indexedDB) throw new Error('kein IndexedDB'); await this.run(['meta'], 'readonly', t => t.objectStore('meta').count()); this.ok = true; } catch (e) { this.ok = false; } },
   async has(id) { return !!(await this.run(['meta'], 'readonly', t => t.objectStore('meta').get(id))); },
-  async put(meta, wav, png, pngFile) {
+  async put(meta, wav, png, pngFile, vibText) {
     const wb = await wav.arrayBuffer(), pb = await png.arrayBuffer();
-    const m = Object.assign({}, meta, { png_file: pngFile, png_bytes: pb.byteLength, wav_bytes: wb.byteLength, saved_at: new Date().toISOString() });
+    const m = Object.assign({}, meta, { png_file: pngFile, png_bytes: pb.byteLength, wav_bytes: wb.byteLength, vib_bytes: vibText ? vibText.length : 0, saved_at: new Date().toISOString() });
     await this.run(['meta', 'files'], 'readwrite', t => {
       t.objectStore('files').put(wb, meta.id + '/wav');
       t.objectStore('files').put(pb, meta.id + '/png');
+      if (vibText) t.objectStore('files').put(vibText, meta.id + '/vib');
       t.objectStore('meta').put(m);
     });
   },
   async list() { const a = await this.run(['meta'], 'readonly', t => t.objectStore('meta').getAll()); return (a || []).sort((p, q) => (p.start_utc < q.start_utc ? 1 : -1)); },
   async file(id, kind) { return this.run(['files'], 'readonly', t => t.objectStore('files').get(id + '/' + kind)); },
-  async del(id) { await this.run(['meta', 'files'], 'readwrite', t => { t.objectStore('meta').delete(id); t.objectStore('files').delete(id + '/wav'); t.objectStore('files').delete(id + '/png'); }); }
+  async del(id) { await this.run(['meta', 'files'], 'readwrite', t => { t.objectStore('meta').delete(id); t.objectStore('files').delete(id + '/wav'); t.objectStore('files').delete(id + '/png'); t.objectStore('files').delete(id + '/vib'); }); }
 };
 let persistAsked = false;
 function requestPersist() { if (persistAsked || !navigator.storage || !navigator.storage.persist) return; persistAsked = true; navigator.storage.persist().catch(() => {}); }
@@ -1279,9 +1511,9 @@ async function renderSaved() {
   list.forEach(m => {
     const li = document.createElement('li'); li.className = 'rec';
     const t = document.createElement('div'); t.className = 't'; t.textContent = dateText(new Date(m.start_utc));
-    const sz = document.createElement('div'); sz.className = 'sz'; sz.textContent = fmt(m.duration_s, 0) + ' s · ' + mb((m.wav_bytes || 0) + (m.png_bytes || 0));
+    const sz = document.createElement('div'); sz.className = 'sz'; sz.textContent = fmt(m.duration_s, 0) + ' s · ' + mb((m.wav_bytes || 0) + (m.png_bytes || 0) + (m.vib_bytes || 0));
     const me = document.createElement('div'); me.className = 'meta';
-    me.textContent = posLine(m) + (m.note ? ' · ' + m.note : '') + (m.interrupted ? ' · unterbrochen' : '');
+    me.textContent = posLine(m) + (m.vib_samples ? ' · Schwingung ' + fmtSig(m.vib_rms_vertical_ms2, 2) + ' m/s²' : '') + (m.note ? ' · ' + m.note : '') + (m.interrupted ? ' · unterbrochen' : '');
     const acts = document.createElement('div'); acts.className = 'acts';
     const bOpen = document.createElement('button'); bOpen.type = 'button'; bOpen.className = 'btn small'; bOpen.textContent = 'Ansehen';
     const bSave = document.createElement('button'); bSave.type = 'button'; bSave.className = 'btn small primary'; bSave.textContent = Loaded.has(m.id) ? 'Jetzt sichern' : 'Sichern';
@@ -1300,17 +1532,19 @@ async function renderSaved() {
   }
 }
 async function loadSaved(m) {
-  const wb = await Store.file(m.id, 'wav'), pb = await Store.file(m.id, 'png');
+  const wb = await Store.file(m.id, 'wav'), pb = await Store.file(m.id, 'png'), vt = m.vib_file ? await Store.file(m.id, 'vib') : null;
   if (!wb) throw new Error('Datei fehlt');
-  return { wav: new Blob([wb], { type: 'audio/wav' }), png: pb ? new Blob([pb], { type: 'image/png' }) : null };
+  return { wav: new Blob([wb], { type: 'audio/wav' }), png: pb ? new Blob([pb], { type: 'image/png' }) : null, vib: typeof vt === 'string' ? vt : '' };
 }
 async function openSaved(m, btn) {
   if (R.phase !== 'idle') { toast('Erst die Aufnahme beenden'); return; }
   btn.disabled = true;
   try {
     const f = await loadSaved(m), buf = await f.wav.arrayBuffer(), d = decodeWav(buf);
+    let vib = null;
+    if (f.vib) { const r = parseVibCsv(f.vib); vib = vibrationOf(r.t, r.x, r.y, r.z, d.ch[0].length / d.rate); }
     showView('rec');
-    await openResult({ meta: m, wav: f.wav, ch: d.ch.slice(0, 1), rate: d.rate }, false);
+    await openResult({ meta: m, wav: f.wav, ch: d.ch.slice(0, 1), rate: d.rate, vib: vib, vibCsv: f.vib }, false);
   } catch (e) { toast('Konnte nicht öffnen: ' + ((e && e.message) || e)); }
   btn.disabled = false;
 }
@@ -1323,6 +1557,7 @@ async function saveSaved(m, btn) {
     const f = await loadSaved(m), list = [new File([f.wav], m.file_wav, { type: 'audio/wav' })];
     if (f.png) list.push(new File([f.png], m.png_file || (m.id + '.png'), { type: 'image/png' }));
     list.push(new File([csvTable([m])], m.id + '.csv', { type: 'text/csv' }));
+    if (f.vib && m.vib_file) list.push(new File([f.vib], m.vib_file, { type: 'text/csv' }));
     Loaded.set(m.id, list);
     btn.textContent = 'Jetzt sichern';
   } catch (e) { btn.textContent = 'Sichern'; toast('Konnte nicht laden: ' + ((e && e.message) || e)); }
@@ -1365,6 +1600,12 @@ function boot() {
   $('s-note').addEventListener('change', () => { S.note = $('s-note').value.trim(); saveS(); });
   $('s-ua').checked = !!S.ua;
   $('s-ua').addEventListener('change', () => { S.ua = $('s-ua').checked; saveS(); });
+  $('s-vib').checked = !!S.vib;
+  $('s-vib').addEventListener('change', () => {
+    S.vib = $('s-vib').checked; saveS();
+    if (S.vib && !Motion.on && (A.ready || Sensor.on)) { Motion.state = 'idle'; Motion.start().then(updateLive); }   /* im Tippen: iPhone fragt nur jetzt */
+    updateLive();
+  });
   $('s-dev').addEventListener('change', async () => {
     if (R.phase !== 'idle') return;
     S.dev = $('s-dev').value; saveS();
