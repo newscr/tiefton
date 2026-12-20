@@ -30,8 +30,14 @@ class TieftonRecorder extends AudioWorkletProcessor {
   }
 
   process(inputs) {
-    const inp = inputs[0];
-    if (!inp || !inp.length || !inp[0]) return true;           /* noch kein Kanal verbunden */
+    let inp = inputs[0];
+    if (!inp || !inp.length || !inp[0]) {
+      /* kein Kanal: vor der Aufnahme nichts zu tun; während der Aufnahme (Mikrofon vom System stumm) Stille
+         aufnehmen, damit die Zeit in der Datei weiter stimmt (1.3.0) */
+      if (!(this.want > 0 && this.nc > 0)) return true;
+      if (!this.silence || this.silence.length !== this.nc) { this.silence = []; for (let c = 0; c < this.nc; c++) this.silence.push(new Float32Array(128)); }
+      inp = this.silence;
+    }
     const n = inp[0].length, nc = inp.length;
 
     /* Pegel über alle Kanäle: Mittel der Quadrate, Spitze, übersteuerte Werte */

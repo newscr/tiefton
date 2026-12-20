@@ -139,6 +139,7 @@ dl.live dd small{display:block;color:var(--muted);font-size:13px}
         <button type="button" class="btn" id="b-reconnect" hidden>Mikrofon neu verbinden</button>
       </div>
       <div class="msgline" id="enable-msg" hidden></div>
+      <div class="msgline" id="mic-msg" hidden></div>
     </section>
     <section id="sec-run" hidden>
       <div class="run">
@@ -146,6 +147,11 @@ dl.live dd small{display:block;color:var(--muted);font-size:13px}
         <div class="big" id="run-big">60</div>
         <div class="prog"><i id="run-prog"></i></div>
         <div class="hint" id="run-hint">Telefon nicht berühren.</div>
+        <div class="marks" id="marks" hidden>
+          <button type="button" class="btn mark" id="b-hear">Höre es jetzt</button>
+          <button type="button" class="btn" id="b-event">Ereignis</button>
+        </div>
+        <div class="marknote" id="mark-note" aria-live="polite"></div>
       </div>
     </section>
 
@@ -170,6 +176,7 @@ label.check input{width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var
             <option value="60">1 min</option>
             <option value="120">2 min</option>
             <option value="300">5 min</option>
+            <option value="600">10 min</option>
           </select>
         </label>
         <label class="f">Startverzögerung
@@ -178,6 +185,7 @@ label.check input{width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var
             <option value="5">5 s</option>
             <option value="10">10 s</option>
             <option value="30">30 s</option>
+            <option value="-1">volle Minute</option>
           </select>
         </label>
         <label class="f">Format der Datei
@@ -198,8 +206,14 @@ label.check input{width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var
         </label>
       </div>
       <label class="check"><input type="checkbox" id="s-vib"> <span>Bodenschwingung mit dem Beschleunigungssensor mitschreiben</span></label>
+      <label class="check"><input type="checkbox" id="s-hp"> <span>Merker auch über die Taste am Kopfhörer (AirPods; Versuch): einmal drücken = höre es, zweimal = Ereignis</span></label>
+      <div class="btns" id="row-hptest" hidden>
+        <button type="button" class="btn small" id="b-hptest">Kopfhörer-Taste testen</button>
+      </div>
+      <div class="msgline" id="hp-msg" hidden></div>
+      <p class="note" id="hp-note"></p>
       <label class="check"><input type="checkbox" id="s-ua"> <span>Gerätetyp und Betriebssystem in den Metadaten vermerken</span></label>
-      <p class="note">Die Startverzögerung lässt Zeit, das Telefon abzulegen: Berühren erzeugt tieffrequente Störungen.</p>
+      <p class="note">Die Startverzögerung lässt Zeit, das Telefon abzulegen: Berühren erzeugt tieffrequente Störungen. „Volle Minute“: Zwei Telefone mit dieser Wahl beginnen gleichzeitig.</p>
     </section>
 
 <style>
@@ -209,6 +223,14 @@ label.check input{width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var
 .run .hint{font-size:15px;color:var(--muted);margin-top:6px}
 .prog{height:10px;margin-top:12px;border-radius:5px;background:var(--rule-soft);overflow:hidden}
 .prog i{display:block;height:100%;width:0;background:var(--action)}
+.run .hint.bad{color:var(--bad);font-weight:700}
+.marks{display:flex;gap:10px;margin-top:14px}
+.marks .btn{flex:1 1 0;min-height:64px;font-size:18px}
+.marks .btn.mark{flex:2 1 0;background:var(--ok);border-color:var(--ok);color:var(--sheet)}
+.btn.flash{animation:flash .5s ease-out}
+@keyframes flash{0%{transform:scale(.95);filter:brightness(1.5)}100%{transform:none;filter:none}}
+.marknote{margin-top:8px;font-size:15px;color:var(--muted);font-variant-numeric:tabular-nums}
+.marknote:empty{display:none}
 </style>
 
 <style>
@@ -295,8 +317,20 @@ dialog h2{border:0;margin:0;padding:0;font-size:18px}
       <ul>
         <li>Einmal „freigeben“ tippen und Mikrofon, Standort sowie Bewegung und Ausrichtung erlauben.</li>
         <li>Telefon ablegen oder fest einspannen, die Oberkante in die gewünschte Richtung. Für die Bodenschwingung flach und direkt auf festen Boden legen, Bildschirm nach oben. Dann „Aufnahme starten“: nach der Startverzögerung läuft die Aufnahme.</li>
-        <li>Während der Aufnahme nicht berühren, Seite offen lassen. Der Bildschirm bleibt an, soweit das Telefon es erlaubt.</li>
+        <li>Während der Aufnahme nicht berühren (außer den Merkern), Seite offen lassen. Der Bildschirm bleibt an, soweit das Telefon es erlaubt.</li>
         <li>Danach mit „In Dateien sichern“ die WAV-Datei, das Bild und die Tabellenzeile in die Dateien-App legen.</li>
+      </ul>
+      <h3>Merker: „Höre es jetzt“</h3>
+      <ul>
+        <li>Während der Aufnahme „Höre es jetzt“ tippen, sobald das Brummen zu hören ist; „Ereignis“ für alles andere, etwa Lüftung aus, Öffnung abgedeckt, Auto. Die Zeiten stehen in der Tabelle (<code>hoere_es_s</code>, <code>ereignis_s</code>, Sekunden ab Beginn) und im Spektrogramm (▼ höre es, ▽ Ereignis).</li>
+        <li>Antippen gibt ein kurzes Klicken in der Aufnahme. Das stört die Auswertung tiefer Töne kaum.</li>
+        <li>Kopfhörer-Taste (Versuch): in den Einstellungen einschalten und mit „Kopfhörer-Taste testen“ prüfen. Ob Safari den Druck während einer Aufnahme an die Seite weitergibt, zeigt erst eine Probeaufnahme. Manche Versionen schalten mit dem Druck stattdessen das Mikrofon stumm: Dann gleich noch einmal drücken. Bis 4 s Stille gelten als Merker (grau im Bild), danach endet die Aufnahme.</li>
+        <li>Sind AirPods verbunden, nimmt Safari manchmal deren Mikrofon. Die Seite wechselt dann zum iPhone-Mikrofon; über ein Kopfhörer-Mikrofon nimmt sie nicht auf.</li>
+      </ul>
+      <h3>Zwei Telefone gleichzeitig</h3>
+      <ul>
+        <li>Auf beiden „Startverzögerung: volle Minute“ wählen. Beide beginnen dann zur selben Minute nach ihrer Uhr, die das Netz auf Bruchteile einer Sekunde stellt.</li>
+        <li>Ein Telefon bleibt fest liegen (5 oder 10 min), das andere misst je 1 min an anderen Stellen. So zeigt sich, ob sich der Ort unterscheidet oder die Quelle sich in der Zeit geändert hat.</li>
       </ul>
       <h3>Was gespeichert wird</h3>
       <ul>

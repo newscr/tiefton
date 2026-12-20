@@ -1,4 +1,4 @@
-/* Tiefton-Aufnahme, Version 1.0.0 (19.12.2026)
+/* Tiefton-Aufnahme, Version 1.3.0 (20.12.2026)
 
    Nimmt mit dem Mikrofon des Telefons unkomprimiert auf (WAV), mit abgeschalteter Echo-, Rausch- und
    Pegelautomatik des Browsers, und hält dazu Ort (Koordinaten), Ausrichtung (Kompass) und Zeit fest.
@@ -6,11 +6,15 @@
    Spektrum. Alles bleibt auf dem Gerät: Die Seite schickt nichts ins Netz und lädt nichts hoch.
    Gesichert wird über das Teilen-Menü des Telefons („In Dateien sichern“) oder als Download.
 
+   1.3.0: Merker während der Aufnahme („Höre es jetzt“, „Ereignis“), auch über die Taste am Kopfhörer
+   (Versuch); Warnung, wenn der Ton über ein Kopfhörer-Mikrofon käme; Start zur vollen Minute für zwei
+   Telefone gleichzeitig; Dauer bis 10 min; kurze Stummschaltung durch das System bricht nicht mehr ab.
+
    Bewährtes aus SymChange net habitat: Kompass und Neigung (orientationOf, Sensor), Mitte der
    Standortmessungen (Median), Speicher im Browser (IndexedDB), Offline-Kopie (sw.js). */
 'use strict';
 {
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const $ = id => document.getElementById(id);
 const UA = navigator.userAgent || '';
 const IS_IOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -59,7 +63,7 @@ function coordText(lat, lon) { return fmt(Math.abs(lat), 6) + '° ' + (lat >= 0 
 
 /* ------------------------------------------------------------------ Einstellungen */
 const SKEY = 'tiefton.settings.v1';
-const S = { dur: 60, delay: 5, fmt: 'f32', ua: false, dev: '', range: 200, dyn: 60, note: '', vib: true };
+const S = { dur: 60, delay: 5, fmt: 'f32', ua: false, dev: '', range: 200, dyn: 60, note: '', vib: true, hp: false };
 try {
   const j = JSON.parse(localStorage.getItem(SKEY) || '{}');
   Object.keys(S).forEach(k => { if (k in j && typeof j[k] === typeof S[k]) S[k] = j[k]; });
@@ -513,10 +517,54 @@ async function openInput(devId) {
     showMsg('enable-msg', 'Das Mikrofon wurde getrennt. Tippe auf „Mikrofon neu verbinden“.', 'wait');
     $('b-reconnect').hidden = false;
   };
-  track.onmute = () => { A.muted = true; if (R.phase === 'rec') interrupt('Mikrofon vom System stummgeschaltet'); updateLive(); };
-  track.onunmute = () => { A.muted = false; updateLive(); };
+  track.onmute = onTrackMute;
+  track.onunmute = onTrackUnmute;
   A.ready = true;
   listDevices();
+}
+/* Kopfhörer-Mikrofone (AirPods, Bluetooth) taugen nicht zum Messen: wenige Werte je Sekunde, starke Verarbeitung,
+   und sie sitzen im Ohr. Mit verbundenen AirPods nimmt Safari manchmal deren Mikrofon. */
+const HEADSET_RE = /airpods|beats|bluetooth|headset|hands[- ]?free|freisprech|kopfh[öo]rer|headphone|earpods/i;
+const BUILTIN_RE = /iphone|ipad|ipod|integriert|eingebaut|built-?in|internal/i;
+function micProblem() {
+  if (!A.ready) return '';
+  if (HEADSET_RE.test(A.label || '')) return 'Der Ton käme über „' + A.label + '“, ein Kopfhörer-Mikrofon. Zum Messen unter „Mikrofon“ das iPhone-Mikrofon wählen.';
+  const r = A.trackRate || A.rate;
+  if (isNum(r) && r > 0 && r < 44100) return 'Das Mikrofon liefert nur ' + fmt(r) + ' Werte je Sekunde, wie ein Kopfhörer. Zum Messen das eingebaute Mikrofon wählen.';
+  return '';
+}
+/* nach dem Verbinden: Kam ein Kopfhörer-Mikrofon und gibt es ein eingebautes, nimmt die Seite das eingebaute.
+   Die Wahl wird nicht gespeichert, damit beim nächsten Mal wieder geprüft wird. */
+async function preferBuiltin() {
+  if (!micProblem() || !navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return false;
+  let ds = [];
+  try { ds = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId); } catch (e) { return false; }
+  const b = ds.find(d => BUILTIN_RE.test(d.label || '') && !HEADSET_RE.test(d.label || ''));
+  if (!b) return false;
+  try { await openInput(b.deviceId); } catch (e) { return false; }
+  return !micProblem();
+}
+/* Stummschaltung durch das System (etwa ein Druck auf den Kopfhörer, ein Anruf): bis MUTE_WAIT_MS abwarten,
+   dann abbrechen. In der Zeit kommen Nullen an; die Zeitspannen stehen in der Tabelle (stumm_s). */
+const MUTE_WAIT_MS = 4000;
+function onTrackMute() {
+  A.muted = true;
+  if (R.phase === 'rec') {
+    const now = performance.now();
+    R.mutes.push([now, null]);
+    if (R.hp && HP.on && now - HP.since > 1500) addMark('hoere', 'kopfhoerer', now);   /* Druck auf den Stiel, der stumm schaltet */
+    clearTimeout(R.muteTimer);
+    R.muteTimer = setTimeout(() => { if (R.phase === 'rec' && A.muted) interrupt('Mikrofon vom System stummgeschaltet'); }, MUTE_WAIT_MS);
+    runTick();
+  }
+  updateLive();
+}
+function onTrackUnmute() {
+  A.muted = false;
+  if (R.phase === 'rec' && R.mutes && R.mutes.length && R.mutes[R.mutes.length - 1][1] === null) R.mutes[R.mutes.length - 1][1] = performance.now();
+  if (R.muteTimer) { clearTimeout(R.muteTimer); R.muteTimer = null; }
+  if (R.phase === 'rec') runTick();
+  updateLive();
 }
 function micError(e) {
   const n = e && e.name;
@@ -603,6 +651,75 @@ async function keepAwake(on) {
   } catch (e) { Wake.lock = null; }
 }
 
+/* ------------------------------------------------------------------ Taste am Kopfhörer (Versuch)
+   Ein Druck auf den Stiel der AirPods kommt bei einer Webseite nur an, wenn sie gerade etwas abspielt. Darum
+   spielt die Seite während der Aufnahme Stille und nimmt die Tasten über die Media Session entgegen:
+   einmal drücken = „höre es“, zweimal oder dreimal = „Ereignis“. Manche Safari-Versionen schalten mit dem Druck
+   stattdessen das Mikrofon stumm; das fängt onTrackMute ab (Merker, Aufnahme läuft weiter, wenn gleich wieder an). */
+const HP = { audio: null, url: '', on: false, since: 0, testing: false, testHit: false, testTimer: null, err: '' };
+const HP_ACTS = ['play', 'pause', 'stop', 'nexttrack', 'previoustrack', 'togglemicrophone'];
+function hpSupported() { return 'mediaSession' in navigator && typeof window.MediaMetadata === 'function'; }
+function silentWav() {
+  const sr = 8000, n = sr, b = new ArrayBuffer(44 + 2 * n), v = new DataView(b);
+  const tag = (s, o) => { for (let i = 0; i < 4; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  tag('RIFF', 0); v.setUint32(4, 36 + 2 * n, true); tag('WAVE', 8); tag('fmt ', 12); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, 2 * sr, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); tag('data', 36); v.setUint32(40, 2 * n, true);
+  return new Blob([b], { type: 'audio/wav' });
+}
+/* im Tippen aufrufen, ohne etwas davor abzuwarten: Abspielen geht nur nach einem Tippen */
+function hpStart() {
+  if (!hpSupported()) return false;
+  try {
+    if (!HP.audio) {
+      HP.audio = document.createElement('audio');
+      HP.audio.loop = true; HP.audio.setAttribute('playsinline', '');
+      HP.url = URL.createObjectURL(silentWav()); HP.audio.src = HP.url;
+    }
+    const p = HP.audio.play();
+    if (p && p.catch) p.catch(e => { HP.err = (e && e.name) || String(e); });
+    navigator.mediaSession.metadata = new MediaMetadata({ title: 'Tiefton: Aufnahme', artist: 'Taste einmal = höre es, zweimal = Ereignis', album: 'Tiefton' });
+    HP_ACTS.forEach(a => { try { navigator.mediaSession.setActionHandler(a, () => hpAction(a)); } catch (e) { /* diese Taste kennt der Browser nicht */ } });
+    try { navigator.mediaSession.playbackState = 'playing'; } catch (e) { /* älterer Browser */ }
+    HP.on = true; HP.since = performance.now(); HP.err = '';
+    return true;
+  } catch (e) { HP.err = (e && e.message) || String(e); return false; }
+}
+function hpStop() {
+  clearTimeout(HP.testTimer); HP.testing = false;
+  if (!HP.on) return;
+  HP_ACTS.forEach(a => { try { navigator.mediaSession.setActionHandler(a, null); } catch (e) { /* nicht gesetzt */ } });
+  try { navigator.mediaSession.playbackState = 'none'; navigator.mediaSession.metadata = null; } catch (e) { /* älterer Browser */ }
+  try { HP.audio.pause(); } catch (e) { /* schon still */ }
+  HP.on = false;
+}
+function hpAction(a) {
+  if (a === 'togglemicrophone') { try { if (navigator.mediaSession.setMicrophoneActive) navigator.mediaSession.setMicrophoneActive(true); } catch (e) { /* nicht vorhanden */ } }
+  if (a === 'pause' || a === 'play' || a === 'stop') {      /* weiter Stille spielen, sonst kommt der nächste Druck nicht an */
+    try { const p = HP.audio && HP.audio.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* weiter still */ }
+    try { navigator.mediaSession.playbackState = 'playing'; } catch (e) { /* älterer Browser */ }
+  }
+  const kind = (a === 'nexttrack' || a === 'previoustrack') ? 'ereignis' : 'hoere';
+  if (R.phase === 'rec') addMark(kind, 'kopfhoerer');
+  else if (HP.testing) {
+    HP.testHit = true;
+    showMsg('hp-msg', 'Taste kommt an: ' + (kind === 'hoere' ? 'einmal gedrückt (höre es)' : 'zweimal gedrückt (Ereignis)') + '. Ob es auch während der Aufnahme geht, zeigt eine Probeaufnahme von 30 s: Die Merker stehen danach im Bild.', 'ok');
+  }
+}
+function hpTestTap() {
+  if (R.phase !== 'idle') return;
+  if (!hpSupported()) { showMsg('hp-msg', 'Dieser Browser nimmt keine Kopfhörer-Tasten an.', 'bad'); return; }
+  if (!hpStart()) { showMsg('hp-msg', 'Konnte nicht starten' + (HP.err ? ': ' + HP.err : '') + '.', 'bad'); return; }
+  HP.testing = true; HP.testHit = false;
+  showMsg('hp-msg', 'Jetzt am Kopfhörer einmal drücken, dann zweimal (20 s Zeit) …', 'wait');
+  clearTimeout(HP.testTimer);
+  HP.testTimer = setTimeout(() => {
+    if (R.phase !== 'idle') return;
+    const hit = HP.testHit; hpStop();
+    if (!hit) showMsg('hp-msg', 'Kein Tastendruck angekommen' + (HP.err ? ' (' + HP.err + ')' : '') + '. Dann die Merker auf dem Bildschirm antippen.', 'bad');
+  }, 20000);
+}
+
 /* ------------------------------------------------------------------ Freigabe und Live-Anzeige */
 async function enableTap() {
   if (A.opening) return;
@@ -622,6 +739,7 @@ async function enableTap() {
     showMsg('enable-msg', micError(e), 'bad'); setStatus('Kein Mikrofon', 'bad');
     updateLive(); updateButtons(); return;
   }
+  if (micProblem() && await preferBuiltin()) toast('Eingebautes Mikrofon gewählt, nicht das des Kopfhörers');
   Geo.start();                                     /* danach fragt das Telefon nach dem Standort */
   A.opening = false;
   $('b-reconnect').hidden = true;
@@ -633,7 +751,11 @@ async function reconnectTap() {
   if (R.phase !== 'idle') return;
   unlockAudio();
   A.opening = true; updateButtons();
-  try { await openInput(S.dev); showMsg('enable-msg', ''); $('b-reconnect').hidden = true; setStatus('Mikrofon neu verbunden', 'ok'); }
+  try {
+    await openInput(S.dev);
+    if (micProblem() && await preferBuiltin()) toast('Eingebautes Mikrofon gewählt, nicht das des Kopfhörers');
+    showMsg('enable-msg', ''); $('b-reconnect').hidden = true; setStatus('Mikrofon neu verbunden', 'ok');
+  }
   catch (e) { showMsg('enable-msg', micError(e), 'bad'); }
   A.opening = false; updateLive(); updateButtons();
 }
@@ -684,8 +806,11 @@ function updateLive() {
     if (A.trackRate && Math.round(A.trackRate) !== Math.round(A.rate)) small += ' · Browser rechnet von ' + fmt(A.trackRate) + ' Hz um';
     if (A.ctx && A.ctx.state !== 'running') small += ' · Ton ruht: einmal tippen';
     if (A.muted) small += ' · vom System stumm';
-    setLive('v-mic', A.label || 'Mikrofon', small, (A.muted || (A.ctx && A.ctx.state !== 'running')) ? 'warn' : '');
+    const mp = micProblem();
+    setLive('v-mic', A.label || 'Mikrofon', small, mp ? 'bad' : (A.muted || (A.ctx && A.ctx.state !== 'running')) ? 'warn' : '');
   }
+  const mp = micProblem();
+  if ($('mic-msg').textContent !== mp) showMsg('mic-msg', mp, 'bad');
   /* Filter */
   if (A.ready) {
     const on = [A.st.echoCancellation, A.st.noiseSuppression, A.st.autoGainControl].some(v => v === true);
@@ -697,16 +822,17 @@ function updateButtons() {
   const run = R.phase === 'countdown' || R.phase === 'rec';
   const busy = R.phase !== 'idle';
   const bs = $('b-start'), bc = $('b-cancel');
-  bs.textContent = 'Aufnahme starten · ' + durText(S.dur);
-  bs.disabled = !A.ready || busy || A.opening;
+  bs.textContent = 'Aufnahme starten · ' + durText(S.dur) + (S.delay < 0 ? ' · volle Minute' : '');
+  bs.disabled = !A.ready || busy || A.opening || !!micProblem();
   bs.hidden = run;
   bc.hidden = !run; bc.style.flex = run ? '1 1 auto' : '';
   const eb = $('b-enable');
   if (!A.ready) { eb.hidden = false; eb.disabled = A.opening; eb.textContent = A.opening ? 'Wird freigegeben …' : 'Mikrofon, Standort und Kompass freigeben'; }
   else if (A.ctx && A.ctx.state !== 'running') { eb.hidden = false; eb.disabled = false; eb.textContent = 'Ton starten (für den Pegel)'; }
   else eb.hidden = true;
-  ['s-dur', 's-delay', 's-fmt', 's-dev', 's-note', 's-ua', 's-vib'].forEach(id => { $(id).disabled = busy; });
+  ['s-dur', 's-delay', 's-fmt', 's-dev', 's-note', 's-ua', 's-vib', 's-hp', 'b-hptest'].forEach(id => { $(id).disabled = busy || ((id === 's-hp' || id === 'b-hptest') && !hpSupported()); });
   $('b-reconnect').disabled = busy;
+  $('marks').hidden = R.phase !== 'rec';
   $('b-share').disabled = !V.files || busy;
 }
 
@@ -714,37 +840,51 @@ function updateButtons() {
 let R = { phase: 'idle' };                 /* idle | countdown | rec | processing */
 function startTap() {
   if (!A.ready || R.phase !== 'idle') return;
+  const mp = micProblem();
+  if (mp) { showMsg('mic-msg', mp, 'bad'); toast('Erst das iPhone-Mikrofon wählen'); return; }
   unlockAudio();                           /* im Tippen: iOS lässt den Ton sonst ruhen */
   keepAwake(true);
   S.note = ($('s-note').value || '').trim(); saveS();
-  R = { phase: 'countdown', dur: S.dur, delay: S.delay, fmt: S.fmt, ua: S.ua, note: S.note, until: Date.now() + S.delay * 1000,
+  /* volle Minute: zwei Telefone mit „volle Minute“ beginnen gleichzeitig (Uhr des Telefons), mindestens 4 s Vorlauf */
+  const now = Date.now(), minute = S.delay < 0;
+  const until = minute ? Math.ceil((now + 4000) / 60000) * 60000 : now + S.delay * 1000;
+  R = { phase: 'countdown', dur: S.dur, delay: round((until - now) / 1000, 1), minute: minute, fmt: S.fmt, ua: S.ua, note: S.note, until: until,
     chunks: [], got: 0, want: 0, nc: 0, startMs: 0, startPerf: 0, ori: [], clipSeen: 0, interrupted: '', spOn: false,
-    vib: S.vib ? (Motion.on ? 'on' : Motion.state) : 'off', motion: null };
+    vib: S.vib ? (Motion.on ? 'on' : Motion.state) : 'off', motion: null, marks: [], mutes: [], muteTimer: null, hp: false };
+  if (S.hp) R.hp = hpStart();              /* im Tippen: Stille abspielen, damit die Kopfhörer-Taste ankommt */
+  $('mark-note').textContent = R.hp ? 'Kopfhörer-Taste: einmal drücken = höre es, zweimal = Ereignis.' : '';
   $('sec-run').hidden = false;
   $('sec-run').scrollIntoView({ block: 'center', behavior: 'smooth' });
   R.timer = setInterval(runTick, 200);
+  R.beginTimer = setTimeout(() => { if (R.phase === 'countdown') begin(); }, Math.max(0, until - Date.now()));
   updateButtons(); runTick();
 }
+function clockText(ms) { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
 function runTick() {
   if (R.phase === 'countdown') {
     const left = Math.ceil((R.until - Date.now()) / 1000);
     if (left <= 0) { begin(); return; }
-    $('run-what').textContent = 'Aufnahme beginnt in';
+    $('run-what').textContent = R.minute ? 'Aufnahme beginnt um ' + clockText(R.until) + ', in' : 'Aufnahme beginnt in';
     $('run-big').textContent = left + ' s';
     $('run-prog').style.width = '0%';
-    $('run-hint').textContent = 'Telefon ablegen und nicht mehr berühren.';
-    setStatus('Startverzögerung läuft', 'busy');
+    $('run-hint').textContent = R.minute ? 'Telefon ablegen. Alle Telefone mit „volle Minute“ beginnen gleichzeitig.' : 'Telefon ablegen und nicht mehr berühren.';
+    setStatus(R.minute ? 'Warte auf die volle Minute' : 'Startverzögerung läuft', 'busy');
   } else if (R.phase === 'rec') {
     const left = Math.max(0, (R.want - R.got) / A.rate);
     $('run-what').textContent = 'Aufnahme läuft';
     $('run-big').textContent = Math.ceil(left) + ' s';
     $('run-prog').style.width = (100 * R.got / R.want).toFixed(1) + '%';
-    $('run-hint').textContent = R.clipSeen ? 'Übersteuert! Der Pegel ist zu hoch.' : 'Nicht berühren. Seite offen lassen.';
+    const h = $('run-hint');
+    h.textContent = A.muted ? 'Mikrofon stumm! Kopfhörer-Taste gleich noch einmal drücken, sonst endet die Aufnahme.' :
+      R.clipSeen ? 'Übersteuert! Der Pegel ist zu hoch.' : 'Nicht berühren, Seite offen lassen. Merker antippen, wenn du es hörst.';
+    h.classList.toggle('bad', A.muted || R.clipSeen > 0);
     if (Date.now() - R.lastData > 3000) interrupt('Das Mikrofon lieferte keine Werte mehr');
   }
 }
 function begin() {
   if (R.phase !== 'countdown') return;
+  if (A.muted) { interrupt('Mikrofon vom System stummgeschaltet'); return; }
+  clearTimeout(R.beginTimer);
   R.phase = 'rec';
   R.want = Math.round(R.dur * A.rate);
   R.lastData = Date.now();
@@ -753,10 +893,37 @@ function begin() {
   if (A.path === 'worklet') A.node.port.postMessage({ cmd: 'start', frames: R.want });
   else R.spOn = true;
   setStatus('Aufnahme läuft', 'busy');
+  updateButtons();
   runTick();
 }
+/* Merker: Zeit nach der Uhr der Seite (performance.now), beim Speichern in Sekunden ab Beginn der Tonaufnahme */
+function addMark(kind, src, when) {
+  if (R.phase !== 'rec' || !R.marks) return false;
+  const p = isNum(when) ? when : performance.now();
+  if (src === 'kopfhoerer') {
+    const prev = R.marks.filter(m => m.src === 'kopfhoerer').pop();
+    if (prev && p - prev.p < 1200) return false;          /* derselbe Druck kommt manchmal doppelt an */
+  }
+  R.marks.push({ kind: kind, src: src, p: p });
+  const n1 = R.marks.filter(m => m.kind === 'hoere').length, n2 = R.marks.length - n1;
+  const t = R.startPerf ? Math.max(0, (p - R.startPerf) / 1000) : 0;
+  $('mark-note').textContent = 'Höre es: ' + n1 + ' · Ereignis: ' + n2 + ' · zuletzt ' + (kind === 'hoere' ? '„höre es“' : '„Ereignis“') + ' bei ' + fmt(t, 0) + ' s' + (src === 'kopfhoerer' ? ' (Kopfhörer)' : '');
+  const b = $(kind === 'hoere' ? 'b-hear' : 'b-event');
+  b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
+  return true;
+}
+/* Merker und Stummschaltungen in Sekunden ab Beginn der Tonaufnahme */
+function marksRel(run, durS) {
+  const sp = run.startPerf || (performance.now() - (Date.now() - run.endMs) - durS * 1000);
+  const rel = p => (p - sp) / 1000, inside = t => t >= -0.5 && t <= durS + 0.5, clamp = t => Math.max(0, Math.min(durS, t));
+  const of = kind => (run.marks || []).filter(m => m.kind === kind).map(m => rel(m.p)).filter(inside).map(clamp).sort((a, b) => a - b);
+  const stumm = (run.mutes || []).map(iv => [rel(iv[0]), iv[1] === null ? durS : rel(iv[1])])
+    .filter(iv => iv[1] >= 0 && iv[0] <= durS).map(iv => [clamp(iv[0]), clamp(iv[1])]);
+  return { hoere: of('hoere'), ereignis: of('ereignis'), stumm: stumm, hp: (run.marks || []).filter(m => m.src === 'kopfhoerer').length };
+}
 function stopRun(run) {
-  clearInterval(run.timer); clearInterval(run.oriTimer);
+  clearInterval(run.timer); clearInterval(run.oriTimer); clearTimeout(run.beginTimer); clearTimeout(run.muteTimer);
+  if (run.hp) hpStop();
   run.spOn = false;
   if (Motion.rec) { run.motion = Motion.rec; Motion.rec = null; }
   if (A.path === 'worklet' && A.node && A.node.port) { try { A.node.port.postMessage({ cmd: 'stop' }); } catch (e) { /* getrennt */ } }
@@ -825,6 +992,7 @@ async function finish() {
       if (vib) vibCsv = vibCsvText(t, x, y, z, vib);
     }
     run.motion = null;
+    run.markT = marksRel(run, n / A.rate);
     const meta = await buildMeta(run, ch, start, end, chNote, vib);
     const wav = encodeWav(ch, A.rate, run.fmt, meta);
     meta.wav_bytes = wav.size;
@@ -852,6 +1020,7 @@ function vibNoteOf(run, vib) {
   return 'keine Werte';
 }
 async function buildMeta(run, ch, start, end, chNote, vib) {
+  const mk = run.markT || { hoere: [], ereignis: [], stumm: [], hp: 0 };
   const pos = posSummary(start.getTime(), end.getTime());
   const ori = oriSummary(run.ori);
   const st = sampleStats(ch);
@@ -887,6 +1056,11 @@ async function buildMeta(run, ch, start, end, chNote, vib) {
     vib_strongest: vib ? vib.names[vib.strongest] : '',
     vib_gravity_ms2: vib ? round(vib.g, 3) : null, vib_units_raw: vib ? vib.units : '',
     vib_note: vibNoteOf(run, vib),
+    hoere_es_n: mk.hoere.length, hoere_es_s: mk.hoere.map(t => t.toFixed(1)).join(' '),
+    ereignis_n: mk.ereignis.length, ereignis_s: mk.ereignis.map(t => t.toFixed(1)).join(' '),
+    merker_kopfhoerer_n: mk.hp, kopfhoerer_taste: run.hp ? 'an' : '',
+    stumm_s: mk.stumm.map(iv => iv[0].toFixed(1) + '-' + iv[1].toFixed(1)).join(' '),
+    start_mode: run.minute ? 'volle Minute' : '',
     interrupted: run.interrupted || '',
     note: run.note || '',
     device: run.ua ? UA : '',
@@ -906,8 +1080,9 @@ const COLS = ['file_wav', 'start_local', 'start_utc', 'utc_offset', 'duration_s'
   'vib_file', 'vib_samples', 'vib_rate_hz', 'vib_interval_ms', 'vib_timing_sd_ms', 'vib_gaps', 'vib_frame', 'vib_frame_note',
   'vib_up_rms_ms2', 'vib_up_peak_ms2', 'vib_up_fmax_hz', 'vib_h1_name', 'vib_h1_rms_ms2', 'vib_h1_peak_ms2', 'vib_h1_fmax_hz',
   'vib_h2_name', 'vib_h2_rms_ms2', 'vib_h2_peak_ms2', 'vib_h2_fmax_hz', 'vib_strongest',
-  'vib_gravity_ms2', 'vib_units_raw', 'vib_note', 'interrupted', 'note', 'channels_note', 'mic_sample_rate_hz', 'capture_path',
-  'duration_set_s', 'delay_s', 'time_zone', 'device', 'app_version'];
+  'vib_gravity_ms2', 'vib_units_raw', 'vib_note', 'interrupted', 'note',
+  'hoere_es_n', 'hoere_es_s', 'ereignis_n', 'ereignis_s', 'merker_kopfhoerer_n', 'kopfhoerer_taste', 'stumm_s',
+  'channels_note', 'mic_sample_rate_hz', 'capture_path', 'duration_set_s', 'delay_s', 'start_mode', 'time_zone', 'device', 'app_version'];
 function csvCell(v) {
   if (v === null || v === undefined) return '';
   const s = typeof v === 'number' ? (isFinite(v) ? String(v) : '') : String(v);
@@ -939,7 +1114,8 @@ function wavComment(m) {
   const kv = [['start_local', m.start_local], ['start_utc', m.start_utc], ['latitude', m.latitude], ['longitude', m.longitude], ['gps_accuracy_m', m.gps_accuracy_m],
     ['altitude_m', m.altitude_m], ['top_heading_deg', m.top_heading_deg], ['back_heading_deg', m.back_heading_deg], ['tilt_deg', m.tilt_deg],
     ['compass_north', m.compass_north], ['echo_cancellation', m.echo_cancellation], ['noise_suppression', m.noise_suppression],
-    ['auto_gain_control', m.auto_gain_control], ['input', m.input_label], ['interrupted', m.interrupted], ['note', m.note]];
+    ['auto_gain_control', m.auto_gain_control], ['input', m.input_label], ['interrupted', m.interrupted], ['note', m.note],
+    ['hoere_es_s', m.hoere_es_s], ['ereignis_s', m.ereignis_s], ['stumm_s', m.stumm_s], ['start_mode', m.start_mode]];
   return kv.filter(p => p[1] !== null && p[1] !== undefined && p[1] !== '').map(p => p[0] + '=' + p[1]).join('; ');
 }
 function encodeWav(ch, rate, format, meta) {
@@ -1202,7 +1378,7 @@ function drawFigure(g, L, an, wl, meta, dyn, head, vib, vsp) {
       y += Math.round(f * 1.45);
     });
   }
-  drawSpectro(g, L, an, dyn, L.p1, { title: 'Ton: Spektrogramm 0–' + fmt(an.top) + ' Hz', cb: 'dB (relativ)', dur: an.dur, details: true });
+  drawSpectro(g, L, an, dyn, L.p1, { title: 'Ton: Spektrogramm 0–' + fmt(an.top) + ' Hz', cb: 'dB (relativ)', dur: an.dur, details: true, marks: marksOf(meta) });
   if (L.pt && vib && vsp) drawVib(g, L, vib, vsp, an.dur, dyn);
   drawSpectrum(g, L, wl, an);
   g.restore();
@@ -1268,7 +1444,50 @@ function drawSpectro(g, L, an, dyn, box, opt) {
   ty.v.forEach(v => { const y = Y(v); g.beginPath(); g.moveTo(x0 - f * 0.4, y); g.lineTo(x0, y); g.stroke(); g.fillText(fmt(v, decOf(ty.step)), x0 - f * 0.6, y + f * 0.33); });
   vText(g, 'Frequenz (Hz)', x0 - f * 4.2, y0 + h / 2, h, 'Hz');
   if (opt.label) inLabel(g, f, x0, y0, opt.label);
+  if (opt.marks) drawMarks(g, L, box, dur, opt.marks);
   if (opt.colorbar !== false) drawColorbar(g, L, y0, y0 + h, img.lo, img.hi, opt.cb || 'dB');
+}
+/* Merker aus der Tabellenzeile lesen (ältere Aufnahmen haben keine) */
+function marksOf(m) {
+  const list = s => (String(s || '').trim() ? String(s).trim().split(/\s+/).map(Number).filter(isNum) : []);
+  const stumm = String((m && m.stumm_s) || '').trim() ? String(m.stumm_s).trim().split(/\s+/).map(p => p.split('-').map(Number)).filter(p => p.length === 2 && p.every(isNum)) : [];
+  return { hoere: list(m && m.hoere_es_s), ereignis: list(m && m.ereignis_s), stumm: stumm };
+}
+/* Merker im Spektrogramm: ▼ „höre es“ (volle Linie), ▽ „Ereignis“ (gestrichelt), grau: Mikrofon stumm */
+function drawMarks(g, L, box, dur, mk) {
+  if (!mk.hoere.length && !mk.ereignis.length && !mk.stumm.length) return;
+  const f = L.f, x0 = L.x0, w = L.w, y0 = box.y, h = box.h, lw = Math.max(1, f / 10);
+  const X = t => x0 + w * Math.max(0, Math.min(dur, t)) / dur;
+  g.save();
+  g.beginPath(); g.rect(x0, y0, w, h); g.clip();
+  mk.stumm.forEach(iv => { const a = X(iv[0]), b = X(iv[1]); g.fillStyle = 'rgba(201,206,214,0.9)'; g.fillRect(a, y0, Math.max(lw * 2, b - a), h); });
+  const line = (t, dash) => {
+    const x = Math.round(X(t)) + 0.5;
+    g.setLineDash(dash);
+    g.strokeStyle = 'rgba(20,23,27,0.75)'; g.lineWidth = lw * 3; g.beginPath(); g.moveTo(x, y0 + f * 0.9); g.lineTo(x, y0 + h); g.stroke();
+    g.strokeStyle = '#FFFFFF'; g.lineWidth = lw * 1.4; g.beginPath(); g.moveTo(x, y0 + f * 0.9); g.lineTo(x, y0 + h); g.stroke();
+  };
+  const tri = (t, filled) => {                    /* wie in der Legende: ▼ gefüllt (höre es), ▽ hohl (Ereignis) */
+    const x = X(t), s = f * 0.62;
+    g.setLineDash([]);
+    g.beginPath(); g.moveTo(x - s, y0 + lw * 2); g.lineTo(x + s, y0 + lw * 2); g.lineTo(x, y0 + lw * 2 + s * 1.5); g.closePath();
+    if (filled) { g.fillStyle = FIG.ink; g.fill(); }
+    g.strokeStyle = 'rgba(20,23,27,0.75)'; g.lineWidth = lw * 3; g.stroke();
+    g.strokeStyle = '#FFFFFF'; g.lineWidth = lw * 1.3; g.stroke();
+  };
+  mk.ereignis.forEach(t => line(t, [f * 0.45, f * 0.35]));
+  mk.hoere.forEach(t => line(t, []));
+  mk.ereignis.forEach(t => tri(t, false));
+  mk.hoere.forEach(t => tri(t, true));
+  g.restore();
+  const parts = [];
+  if (mk.hoere.length) parts.push('▼ höre es ' + mk.hoere.length + '×');
+  if (mk.ereignis.length) parts.push('▽ Ereignis ' + mk.ereignis.length + '×');
+  if (mk.stumm.length) parts.push('grau: stumm');
+  const lab = parts.join(' · ');
+  g.save(); g.font = '600 ' + Math.round(f * 0.88) + 'px ' + FIG.font;
+  const tw = g.measureText(lab).width; g.restore();
+  inLabel(g, f, x0 + w - tw - f * 1.5, y0 + h - f * 1.9, lab);
 }
 /* Verlauf einer Richtung in m/s²: je Bildspalte kleinster und größter Wert, damit nichts verschluckt wird */
 function drawTrace(g, L, c, box, dur, A0, fs) {
@@ -1471,6 +1690,8 @@ function filtLine(m) { return filterText({ echoCancellation: m.echo_cancellation
 function warningsOf(m) {
   const w = [];
   if (m.interrupted) w.push('Unterbrochen: ' + m.interrupted + '. Gespeichert ist der Teil davor (' + fmt(m.duration_s, 1) + ' s).');
+  const nst = marksOf(m).stumm.length;
+  if (nst) w.push('Das System hat das Mikrofon ' + (nst === 1 ? 'einmal' : nst + '-mal') + ' kurz stumm geschaltet; dort stehen Nullen in der Datei (grau im Bild).');
   if (m.clipped_samples > 0) w.push('Übersteuert: ' + fmt(m.clipped_samples) + ' Werte am Vollausschlag.');
   if ([m.echo_cancellation, m.noise_suppression, m.auto_gain_control].some(v => v === true)) w.push('Der Browser meldet, dass nicht alle Automatiken aus waren.');
   if (!isNum(m.latitude)) w.push('Kein Standort während der Aufnahme.');
@@ -1499,16 +1720,27 @@ function vibHead(m) {
   return 'Bodenschwingung: am stärksten ' + c[0] + ' (Mittel ' + fmtSig(c[1], 2) + ' m/s², Spitze ' + fmtSig(c[2], 2) + ' m/s², am stärksten bei ' + fmt(c[3], 1) +
     ' Hz) · ' + (m.vib_frame === 'magnetic' ? 'Richtungen ab magnetisch Nord' : 'Richtungen am Telefon (ohne Kompass)');
 }
+/* Merker als Text: „höre es 3× bei 12,4 · 31,0 · 47,9 s · Ereignis 1× bei 20,0 s · stumm 12,3–13,1 s“ */
+function markLine(m) {
+  const mk = marksOf(m), parts = [], ts = a => a.map(t => fmt(t, 1)).join(' · ');
+  if (mk.hoere.length) parts.push('höre es ' + mk.hoere.length + '× bei ' + ts(mk.hoere) + ' s');
+  if (mk.ereignis.length) parts.push('Ereignis ' + mk.ereignis.length + '× bei ' + ts(mk.ereignis) + ' s');
+  if (mk.stumm.length) parts.push('stumm ' + mk.stumm.map(iv => fmt(iv[0], 1) + '–' + fmt(iv[1], 1)).join(' · ') + ' s');
+  if (parts.length && m.merker_kopfhoerer_n > 0) parts.push(m.merker_kopfhoerer_n + ' über den Kopfhörer');
+  return parts.join(' · ');
+}
 function headLines(m) {
   const d = new Date(m.start_utc);
   const lines = [
-    { text: 'Tiefton-Aufnahme · ' + dateText(d) + ' (' + offText(d) + ') · ' + fmt(m.duration_s, 1) + ' s' },
+    { text: 'Tiefton-Aufnahme · ' + dateText(d) + ' (' + offText(d) + ') · ' + fmt(m.duration_s, 1) + ' s' + (m.start_mode ? ' · Start zur vollen Minute' : '') },
     { text: 'Ort: ' + posLine(m) },
     { text: 'Ausrichtung: ' + oriLine(m) },
     { text: 'Eingang: ' + inLine(m) },
     { text: 'Filter laut Browser: ' + filtLine(m) + ' · Datei: ' + m.file_wav },
     { text: vibHead(m) }
   ];
+  const ml = markLine(m);
+  if (ml) lines.push({ text: 'Merker: ' + ml });
   if (m.note) lines.push({ text: 'Notiz: ' + m.note });
   warningsOf(m).forEach(t => lines.push({ text: t, warn: true }));
   return lines;
@@ -1580,6 +1812,9 @@ function fillFacts(m) {
     ['Bodenschwingung', vibLine(m)],
     ['Datei', m.file_wav + (m.wav_bytes ? ' · ' + mb(m.wav_bytes) : '') + (m.vib_file ? ' · ' + m.vib_file : '')]
   ];
+  const ml = markLine(m);
+  if (ml) rows.push(['Merker', ml]);
+  else if (m.kopfhoerer_taste) rows.push(['Merker', 'keine (Kopfhörer-Taste war an, kein Druck angekommen)']);
   if (m.note) rows.push(['Notiz', m.note]);
   if (m.channels_note) rows.push(['Kanäle', m.channels_note]);
   rows.forEach(r => { const li = document.createElement('li'), b = document.createElement('b'); b.textContent = r[0] + ': '; li.append(b, document.createTextNode(r[1])); ul.append(li); });
@@ -1714,7 +1949,9 @@ async function renderSaved() {
     const t = document.createElement('div'); t.className = 't'; t.textContent = dateText(new Date(m.start_utc));
     const sz = document.createElement('div'); sz.className = 'sz'; sz.textContent = fmt(m.duration_s, 0) + ' s · ' + mb((m.wav_bytes || 0) + (m.png_bytes || 0) + (m.vib_bytes || 0));
     const me = document.createElement('div'); me.className = 'meta';
-    me.textContent = posLine(m) + (m.vib_samples && m.vib_strongest ? ' · Schwingung am stärksten ' + m.vib_strongest + ' (' + fmtSig(Math.max(m.vib_up_rms_ms2 || 0, m.vib_h1_rms_ms2 || 0, m.vib_h2_rms_ms2 || 0), 2) + ' m/s²)' : '') + (m.note ? ' · ' + m.note : '') + (m.interrupted ? ' · unterbrochen' : '');
+    me.textContent = posLine(m) + (m.vib_samples && m.vib_strongest ? ' · Schwingung am stärksten ' + m.vib_strongest + ' (' + fmtSig(Math.max(m.vib_up_rms_ms2 || 0, m.vib_h1_rms_ms2 || 0, m.vib_h2_rms_ms2 || 0), 2) + ' m/s²)' : '') +
+      (m.hoere_es_n > 0 ? ' · höre es ' + m.hoere_es_n + '×' : '') + (m.ereignis_n > 0 ? ' · Ereignis ' + m.ereignis_n + '×' : '') +
+      (m.note ? ' · ' + m.note : '') + (m.interrupted ? ' · unterbrochen' : '');
     const acts = document.createElement('div'); acts.className = 'acts';
     const bOpen = document.createElement('button'); bOpen.type = 'button'; bOpen.className = 'btn small'; bOpen.textContent = 'Ansehen';
     const bSave = document.createElement('button'); bSave.type = 'button'; bSave.className = 'btn small primary'; bSave.textContent = Loaded.has(m.id) ? 'Jetzt sichern' : 'Sichern';
@@ -1801,12 +2038,21 @@ function boot() {
   if ([100, 200, 500, 2000, 0].indexOf(S.range) < 0) S.range = 200;
   if ([40, 60, 80].indexOf(S.dyn) < 0) S.dyn = 60;
   document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
+  if ([30, 60, 120, 300, 600].indexOf(S.dur) < 0) S.dur = 60;
+  if ([0, 5, 10, 30, -1].indexOf(S.delay) < 0) S.delay = 5;
   bindSelect('s-dur', 'dur', true); bindSelect('s-delay', 'delay', true); bindSelect('s-fmt', 'fmt', false);
   S.dur = parseInt($('s-dur').value, 10); S.delay = parseInt($('s-delay').value, 10); S.fmt = $('s-fmt').value;
   $('s-note').value = S.note;
   $('s-note').addEventListener('change', () => { S.note = $('s-note').value.trim(); saveS(); });
   $('s-ua').checked = !!S.ua;
   $('s-ua').addEventListener('change', () => { S.ua = $('s-ua').checked; saveS(); });
+  $('s-hp').checked = !!S.hp;
+  $('s-hp').addEventListener('change', () => { S.hp = $('s-hp').checked; saveS(); $('row-hptest').hidden = !S.hp; if (!S.hp) { hpStop(); showMsg('hp-msg', ''); } });
+  $('row-hptest').hidden = !S.hp;
+  if (!hpSupported()) { $('s-hp').disabled = true; $('hp-note').textContent = 'Dieser Browser nimmt keine Kopfhörer-Tasten an.'; }
+  $('b-hptest').addEventListener('click', hpTestTap);
+  $('b-hear').addEventListener('click', () => addMark('hoere', 'tippen'));
+  $('b-event').addEventListener('click', () => addMark('ereignis', 'tippen'));
   $('s-vib').checked = !!S.vib;
   $('s-vib').addEventListener('change', () => {
     S.vib = $('s-vib').checked; saveS();

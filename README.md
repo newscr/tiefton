@@ -2,7 +2,7 @@
 
 Webseite für das Telefon: nimmt unkomprimiert auf (WAV), schreibt die Bodenschwingung mit dem Beschleunigungssensor mit, hält Ort, Ausrichtung und Zeit fest und zeigt Spektrogramme mit Schwerpunkt auf tiefen Frequenzen. Alles bleibt auf dem Gerät; die Seite schickt nichts ins Netz und lädt nichts hoch.
 
-> **Stand: Version 1.2.0 (19.12.2026), mit Bodenschwingung in drei Richtungen.** Getestet im Desktop-Browser mit simuliertem Mikrofon und Standort. Auf einem iPhone und im Feld noch nicht erprobt.
+> **Stand: Version 1.3.0 (20.12.2026): Merker „Höre es jetzt“ und „Ereignis“ (auch über die Kopfhörer-Taste, Versuch), Start zur vollen Minute für zwei Telefone, Dauer bis 10 min.** Getestet im Desktop-Browser mit simuliertem Mikrofon und Standort; Version 1.2.0 auf dem iPhone im Einsatz. Ob die Kopfhörer-Taste während einer Aufnahme ankommt, ist auf dem iPhone noch nicht geprüft.
 
 ## Dateien
 
@@ -41,4 +41,9 @@ Wichtige Spalten der Tabelle:
 | `vib_h1_…`, `vib_h2_…` | dasselbe für die zwei waagrechten Richtungen; ihre Namen in `vib_h1_name`, `vib_h2_name` |
 | `vib_frame`, `vib_strongest` | `magnetic` (Nord–Süd, Ost–West) oder `device` (längs, quer); die stärkste Richtung |
 | `vib_rate_hz`, `vib_gaps` | Werte je Sekunde, Lücken in der Folge |
+| `hoere_es_n`, `hoere_es_s` | Merker „höre es“: Anzahl und Zeiten in Sekunden ab Beginn, durch Leerzeichen getrennt |
+| `ereignis_n`, `ereignis_s` | Merker „Ereignis“: Anzahl und Zeiten |
+| `merker_kopfhoerer_n`, `kopfhoerer_taste` | wie viele Merker über die Kopfhörer-Taste kamen; `an`, wenn die Taste eingeschaltet war |
+| `stumm_s` | Zeitspannen, in denen das System das Mikrofon stumm schaltete (`12.3-13.1`); dort stehen Nullen in der Datei |
+| `start_mode` | `volle Minute`, wenn die Aufnahme zur vollen Minute begann |
 | `interrupted` | Grund, falls die Aufnahme vorzeitig endete |
