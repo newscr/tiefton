@@ -147,9 +147,21 @@ dl.live dd small{display:block;color:var(--muted);font-size:13px}
         <div class="big" id="run-big">60</div>
         <div class="prog"><i id="run-prog"></i></div>
         <div class="hint" id="run-hint">Telefon nicht berühren.</div>
-        <div class="marks" id="marks" hidden>
-          <button type="button" class="btn mark" id="b-hear">Höre es jetzt</button>
-          <button type="button" class="btn" id="b-event">Ereignis</button>
+        <div class="ask" id="ask" hidden>
+          <div class="q">Hörst du gerade Wummern?</div>
+          <div class="yn">
+            <button type="button" class="btn ja" id="b-ja" aria-pressed="false">Ja</button>
+            <button type="button" class="btn nein" id="b-nein" aria-pressed="false">Nein</button>
+          </div>
+          <div class="astate" id="ask-state" aria-live="polite">Noch keine Antwort</div>
+          <div class="more">
+            <button type="button" class="btn" id="b-event">Anderes Geräusch</button>
+            <button type="button" class="btn mitb" id="b-mit" aria-pressed="false" hidden>Mithören: aus</button>
+          </div>
+          <div class="mitvol" id="mit-row" hidden>
+            <label>Lautstärke Mithören <input type="range" id="r-mitdb" min="0" max="80" step="5" aria-label="Lautstärke beim Mithören"></label>
+          </div>
+          <div class="keys" id="ask-keys" hidden>Taste am AirPod: <b>1×</b> Wummern da/weg · <b>2×</b> anderes Geräusch · <b>3×</b> Mithören an/aus</div>
         </div>
         <div class="marknote" id="mark-note" aria-live="polite"></div>
       </div>
@@ -164,6 +176,8 @@ label.f{display:flex;flex-direction:column;gap:5px;font-size:14px;font-weight:60
 select,input[type=text]{width:100%;min-height:48px;margin:0;padding:10px 11px;border:1px solid var(--rule);border-radius:6px;background:var(--field);color:var(--ink);font-size:17px;font-weight:400;font-variant-numeric:tabular-nums}
 select{padding-right:30px;-webkit-appearance:none;appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 17px) 52%,calc(100% - 11px) 52%;background-size:6px 6px;background-repeat:no-repeat}
 select:focus,input:focus{outline:3px solid var(--stain);outline-offset:1px;border-color:var(--stain)}
+input[type=range]{width:100%;min-height:36px;margin:0;accent-color:var(--action)}
+label.f output{color:var(--ink);font-variant-numeric:tabular-nums}
 label.check{display:flex;align-items:flex-start;gap:10px;margin-top:14px;font-size:15px;line-height:1.35}
 label.check input{width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var(--action)}
 </style>
@@ -206,12 +220,41 @@ label.check input{width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var
         </label>
       </div>
       <label class="check"><input type="checkbox" id="s-vib"> <span>Bodenschwingung mit dem Beschleunigungssensor mitschreiben</span></label>
-      <label class="check"><input type="checkbox" id="s-hp"> <span>Merker auch über die Taste am Kopfhörer (AirPods; Versuch): einmal drücken = höre es, zweimal = Ereignis</span></label>
-      <div class="btns" id="row-hptest" hidden>
-        <button type="button" class="btn small" id="b-hptest">Kopfhörer-Taste testen</button>
+      <div class="row c1">
+        <label class="f">Kopfhörer während der Aufnahme
+          <select id="s-kh">
+            <option value="ohne">ohne Kopfhörer</option>
+            <option value="airpods">mit Kopfhörern (AirPods)</option>
+          </select>
+        </label>
       </div>
-      <div class="msgline" id="hp-msg" hidden></div>
-      <p class="note" id="hp-note"></p>
+      <div id="kh-box" hidden>
+        <p class="note">Taste am Stiel: <b>1×</b> = Wummern da/weg · <b>2×</b> = anderes Geräusch · <b>3×</b> = Mithören an/aus. Aufgenommen wird immer mit dem iPhone-Mikrofon.</p>
+        <div class="row c1">
+          <label class="f">Geräuschunterdrückung der AirPods (wird nur vermerkt; einstellen an den AirPods)
+            <select id="s-anc">
+              <option value="">weiß nicht</option>
+              <option value="an">Geräuschunterdrückung an</option>
+              <option value="transparenz">Transparenz</option>
+              <option value="adaptiv">Adaptiv</option>
+              <option value="aus">Geräuschunterdrückung aus</option>
+            </select>
+          </label>
+        </div>
+        <label class="check"><input type="checkbox" id="s-mit"> <span>Mithören ab Start: Die AirPods spielen, was das iPhone-Mikrofon aufnimmt (20–200 Hz, verstärkt)</span></label>
+        <div class="row c1">
+          <label class="f">Lautstärke beim Mithören: <output id="o-mitdb">+40 dB</output>
+            <input type="range" id="s-mitdb" min="0" max="80" step="5">
+          </label>
+        </div>
+        <div class="btns">
+          <button type="button" class="btn small" id="b-khtest">AirPods prüfen</button>
+          <button type="button" class="btn small" id="b-mitprobe" disabled>Mithören ausprobieren</button>
+        </div>
+        <p class="note" id="kh-state"></p>
+        <div class="msgline" id="kh-msg" hidden></div>
+        <p class="note" id="kh-note">„AirPods prüfen“ spielt einen Piepton und misst, dass er aus den AirPods kommt und nicht aus dem iPhone-Lautsprecher; erst dann gibt es Mithören und Bestätigungstöne.</p>
+      </div>
       <label class="check"><input type="checkbox" id="s-ua"> <span>Gerätetyp und Betriebssystem in den Metadaten vermerken</span></label>
       <p class="note">Die Startverzögerung lässt Zeit, das Telefon abzulegen: Berühren erzeugt tieffrequente Störungen. „Volle Minute“: Zwei Telefone mit dieser Wahl beginnen gleichzeitig.</p>
     </section>
@@ -224,9 +267,20 @@ label.check input{width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var
 .prog{height:10px;margin-top:12px;border-radius:5px;background:var(--rule-soft);overflow:hidden}
 .prog i{display:block;height:100%;width:0;background:var(--action)}
 .run .hint.bad{color:var(--bad);font-weight:700}
-.marks{display:flex;gap:10px;margin-top:14px}
-.marks .btn{flex:1 1 0;min-height:64px;font-size:18px}
-.marks .btn.mark{flex:2 1 0;background:var(--ok);border-color:var(--ok);color:var(--sheet)}
+.ask{margin-top:14px}
+.ask .q{font-size:20px;line-height:1.25;font-weight:750}
+.yn{display:flex;gap:10px;margin-top:10px}
+.yn .btn{flex:1 1 0;min-height:68px;font-size:22px}
+.yn .btn.ja[aria-pressed="true"]{background:#D55E00;border-color:#D55E00;color:#FFFFFF}
+.yn .btn.nein[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--sheet)}
+.astate{margin-top:8px;font-size:16px;font-weight:650;font-variant-numeric:tabular-nums}
+.more{display:flex;gap:10px;margin-top:10px}
+.more .btn{flex:1 1 0;min-height:52px}
+.more .btn.mitb[aria-pressed="true"]{background:#0072B2;border-color:#0072B2;color:#FFFFFF}
+.mitvol{margin-top:6px;font-size:14px;color:var(--muted)}
+.mitvol label{display:flex;align-items:center;gap:10px;white-space:nowrap}
+.mitvol input{flex:1 1 auto}
+.keys{margin-top:8px;font-size:14px;color:var(--muted)}
 .btn.flash{animation:flash .5s ease-out}
 @keyframes flash{0%{transform:scale(.95);filter:brightness(1.5)}100%{transform:none;filter:none}}
 .marknote{margin-top:8px;font-size:15px;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -317,15 +371,32 @@ dialog h2{border:0;margin:0;padding:0;font-size:18px}
       <ul>
         <li>Einmal „freigeben“ tippen und Mikrofon, Standort sowie Bewegung und Ausrichtung erlauben.</li>
         <li>Telefon ablegen oder fest einspannen, die Oberkante in die gewünschte Richtung. Für die Bodenschwingung flach und direkt auf festen Boden legen, Bildschirm nach oben. Dann „Aufnahme starten“: nach der Startverzögerung läuft die Aufnahme.</li>
-        <li>Während der Aufnahme nicht berühren (außer den Merkern), Seite offen lassen. Der Bildschirm bleibt an, soweit das Telefon es erlaubt.</li>
+        <li>Während der Aufnahme nicht berühren (außer zum Antworten), Seite offen lassen. Der Bildschirm bleibt an, soweit das Telefon es erlaubt.</li>
         <li>Danach mit „In Dateien sichern“ die WAV-Datei, das Bild und die Tabellenzeile in die Dateien-App legen.</li>
       </ul>
-      <h3>Merker: „Höre es jetzt“</h3>
+      <h3>„Hörst du gerade Wummern?“</h3>
       <ul>
-        <li>Während der Aufnahme „Höre es jetzt“ tippen, sobald das Brummen zu hören ist; „Ereignis“ für alles andere, etwa Lüftung aus, Öffnung abgedeckt, Auto. Die Zeiten stehen in der Tabelle (<code>hoere_es_s</code>, <code>ereignis_s</code>, Sekunden ab Beginn) und im Spektrogramm (▼ höre es, ▽ Ereignis).</li>
-        <li>Antippen gibt ein kurzes Klicken in der Aufnahme. Das stört die Auswertung tiefer Töne kaum.</li>
-        <li>Kopfhörer-Taste (Versuch): in den Einstellungen einschalten und mit „Kopfhörer-Taste testen“ prüfen. Ob Safari den Druck während einer Aufnahme an die Seite weitergibt, zeigt erst eine Probeaufnahme. Manche Versionen schalten mit dem Druck stattdessen das Mikrofon stumm: Dann gleich noch einmal drücken. Bis 4 s Stille gelten als Merker (grau im Bild), danach endet die Aufnahme.</li>
-        <li>Sind AirPods verbunden, nimmt Safari manchmal deren Mikrofon. Die Seite wechselt dann zum iPhone-Mikrofon; über ein Kopfhörer-Mikrofon nimmt sie nicht auf.</li>
+        <li>Während der Aufnahme steht diese Frage auf dem Bildschirm. <b>Ja</b> tippen, sobald das Wummern da ist, <b>Nein</b>, sobald es weg ist. Die Antwort gilt, bis du die andere tippst. „Anderes Geräusch“ für alles andere, etwa Auto, Tür, Lüftung, Knall.</li>
+        <li>Antworten gehen schon während der Startverzögerung: Die letzte gilt ab Beginn der Aufnahme.</li>
+        <li>Im Bild: Band „Wummern“ über dem Spektrogramm, rot = ja, grau = nein, hell = keine Antwort; ▽ = anderes Geräusch. In der Tabelle: <code>wummern_ja_s</code>, <code>wummern_nein_s</code> (Sekunden ab Beginn) und die Anteile in Prozent.</li>
+        <li>Antippen gibt ein kurzes Klicken in der Aufnahme; das stört die Auswertung tiefer Töne kaum. Ohne Berühren geht es mit der Taste der AirPods.</li>
+      </ul>
+      <h3>Mit AirPods</h3>
+      <ul>
+        <li>In den Einstellungen „Kopfhörer: mit Kopfhörern (AirPods)“ wählen und einmal „AirPods prüfen“ tippen. Die Seite spielt einen Piepton und misst, dass er aus den AirPods kommt und nicht aus dem iPhone-Lautsprecher. Danach am Stiel 1×, 2× und 3× drücken: Die Seite zeigt, welche Tasten ankommen.</li>
+        <li>Taste am Stiel: <b>1×</b> = Wummern da bzw. weg (wechselt zwischen Ja und Nein), <b>2×</b> = anderes Geräusch, <b>3×</b> = Mithören an oder aus. Ein Ton in den AirPods bestätigt: zwei hohe = ja, ein tiefer = nein, ein kurzer = anderes Geräusch, steigend = Mithören an, fallend = aus.</li>
+        <li>Aufgenommen wird immer mit dem iPhone-Mikrofon, nie mit dem der AirPods.</li>
+        <li><b>Mithören</b>: Die AirPods spielen, was das iPhone-Mikrofon aufnimmt, nur 20–200 Hz, verstärkt („Lautstärke beim Mithören“, feiner durch Wischen am Stiel). Laute Knalle werden begrenzt. Leise beginnen. Die WAV-Datei bleibt davon unberührt.</li>
+        <li>Die Geräuschunterdrückung stellst du an den AirPods ein (Stiel gedrückt halten). Die Seite kann sie nicht lesen; bitte in den Einstellungen vermerken, dann steht sie in der Tabelle.</li>
+        <li>Wechseln die Audiogeräte (etwa AirPods getrennt), schaltet die Seite das Mithören sofort ab. Vor dem nächsten Mithören prüft sie neu.</li>
+        <li>Hörst du mit AirPods das Wummern nicht mehr, ist das kein Fehler: Dann „Nein“ antworten oder Mithören einschalten.</li>
+      </ul>
+      <h3>Test: echt oder Tinnitus</h3>
+      <ul>
+        <li>Telefon nahe beim Kopf ablegen: Tiefe Töne bilden im Raum stehende Wellen, schon einen halben Meter weiter kann es anders klingen.</li>
+        <li>AirPods mit Geräuschunterdrückung, Mithören aus: Hörst du das Wummern? Antworten.</li>
+        <li>Dann 3× drücken, Mithören an: Hörst du es jetzt? Antworten.</li>
+        <li>Wird es mit Geräuschunterdrückung deutlich leiser und kommt mit Mithören wieder, ist es echter Schall. Bleibt es ohne Mithören gleich laut, beweist das nichts: Die Geräuschunterdrückung dämpft tiefe Töne nur zum Teil, und es kann auch Körperschall (über Bett oder Kissen) oder Tinnitus sein. Ob das Mikrofon zur selben Zeit eine Linie hat, zeigt das Spektrogramm unter dem Band „Wummern“.</li>
       </ul>
       <h3>Zwei Telefone gleichzeitig</h3>
       <ul>

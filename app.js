@@ -1,10 +1,16 @@
-/* Tiefton-Aufnahme, Version 1.3.0 (20.12.2026)
+/* Tiefton-Aufnahme, Version 1.4.0 (20.12.2026)
 
    Nimmt mit dem Mikrofon des Telefons unkomprimiert auf (WAV), mit abgeschalteter Echo-, Rausch- und
    Pegelautomatik des Browsers, und hält dazu Ort (Koordinaten), Ausrichtung (Kompass) und Zeit fest.
    Danach zeichnet die Seite ein Spektrogramm mit dem Schwerpunkt auf tiefen Frequenzen und ein mittleres
    Spektrum. Alles bleibt auf dem Gerät: Die Seite schickt nichts ins Netz und lädt nichts hoch.
    Gesichert wird über das Teilen-Menü des Telefons („In Dateien sichern“) oder als Download.
+
+   1.4.0: Während der Aufnahme fragt die Seite „Hörst du gerade Wummern?“: Ja/Nein gilt bis zur anderen Antwort,
+   „anderes Geräusch“ ist ein Zeitpunkt. Mit AirPods: Taste 1× = Wummern da/weg, 2× = anderes Geräusch, 3× = Mithören
+   an/aus, mit Bestätigungston. Mithören: das iPhone-Mikrofon, 20–200 Hz, verstärkt und begrenzt, auf die AirPods; nur
+   nach bestandener Prüfung, dass der Ton nicht aus dem Lautsprecher kommt, und aus, sobald die Geräte wechseln. Die
+   WAV-Datei bleibt davon unberührt.
 
    1.3.0: Merker während der Aufnahme („Höre es jetzt“, „Ereignis“), auch über die Taste am Kopfhörer
    (Versuch); Warnung, wenn der Ton über ein Kopfhörer-Mikrofon käme; Start zur vollen Minute für zwei
@@ -14,7 +20,7 @@
    Standortmessungen (Median), Speicher im Browser (IndexedDB), Offline-Kopie (sw.js). */
 'use strict';
 {
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const $ = id => document.getElementById(id);
 const UA = navigator.userAgent || '';
 const IS_IOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -63,10 +69,11 @@ function coordText(lat, lon) { return fmt(Math.abs(lat), 6) + '° ' + (lat >= 0 
 
 /* ------------------------------------------------------------------ Einstellungen */
 const SKEY = 'tiefton.settings.v1';
-const S = { dur: 60, delay: 5, fmt: 'f32', ua: false, dev: '', range: 200, dyn: 60, note: '', vib: true, hp: false };
+const S = { dur: 60, delay: 5, fmt: 'f32', ua: false, dev: '', range: 200, dyn: 60, note: '', vib: true, kh: 'ohne', mit: false, mitDb: 40, anc: '' };
 try {
   const j = JSON.parse(localStorage.getItem(SKEY) || '{}');
   Object.keys(S).forEach(k => { if (k in j && typeof j[k] === typeof S[k]) S[k] = j[k]; });
+  if (j.hp === true && !('kh' in j)) S.kh = 'airpods';      /* aus 1.3.0: Kopfhörer-Taste war eingeschaltet */
 } catch (e) { /* ohne Speicher: Voreinstellungen */ }
 function saveS() { try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch (e) { /* nur für diesen Start */ } }
 
@@ -75,10 +82,10 @@ function setStatus(text, cls) { const s = $('status'); s.textContent = text; s.c
 let toastT = null;
 function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2600); }
 function showMsg(id, text, cls) { const el = $(id); el.hidden = !text; el.textContent = text || ''; el.className = 'msgline ' + (cls || ''); }
-function ask(title, text, yes) {
+function ask(title, text, yes, no) {
   const d = $('dlg');
   if (!d || typeof d.showModal !== 'function') return Promise.resolve(window.confirm(title + '\n\n' + text));
-  $('dlg-title').textContent = title; $('dlg-text').textContent = text; $('dlg-yes').textContent = yes || 'Ja';
+  $('dlg-title').textContent = title; $('dlg-text').textContent = text; $('dlg-yes').textContent = yes || 'Ja'; $('dlg-no').textContent = no || 'Abbrechen';
   return new Promise(res => {
     const done = v => { $('dlg-yes').onclick = $('dlg-no').onclick = d.oncancel = null; try { d.close(); } catch (e) { /* zu */ } res(v); };
     $('dlg-yes').onclick = () => done(true);
@@ -450,6 +457,8 @@ function unlockAudio() {
   } catch (e) { /* ohne Ton: openInput meldet es */ }
 }
 function closeInput() {
+  if (KH.on) mitSet(false, 'eingang');
+  monDrop();
   try { if (A.node) { if (A.node.port) A.node.port.onmessage = null; A.node.onaudioprocess = null; A.node.disconnect(); } } catch (e) { /* schon getrennt */ }
   try { if (A.src) A.src.disconnect(); } catch (e) { /* schon getrennt */ }
   try { if (A.sink) A.sink.disconnect(); } catch (e) { /* schon getrennt */ }
@@ -549,10 +558,10 @@ async function preferBuiltin() {
 const MUTE_WAIT_MS = 4000;
 function onTrackMute() {
   A.muted = true;
+  const now = performance.now();
+  if (inRun() && R.hp && HP.on && now - HP.since > 1500) keyAct('toggle', now);   /* Druck auf den Stiel, der stumm schaltet: wie 1× */
   if (R.phase === 'rec') {
-    const now = performance.now();
     R.mutes.push([now, null]);
-    if (R.hp && HP.on && now - HP.since > 1500) addMark('hoere', 'kopfhoerer', now);   /* Druck auf den Stiel, der stumm schaltet */
     clearTimeout(R.muteTimer);
     R.muteTimer = setTimeout(() => { if (R.phase === 'rec' && A.muted) interrupt('Mikrofon vom System stummgeschaltet'); }, MUTE_WAIT_MS);
     runTick();
@@ -580,6 +589,7 @@ async function listDevices() {
   try { ds = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId); } catch (e) { /* keine Liste */ }
   const sel = $('s-dev');
   sel.textContent = '';
+  if (!KH.devKey) devKey().then(k => { if (!KH.devKey) KH.devKey = k; });
   if (ds.length < 2) { $('row-dev').hidden = true; return; }
   ds.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || ('Mikrofon ' + (i + 1)); sel.append(o); });
   let cur = '';
@@ -651,13 +661,15 @@ async function keepAwake(on) {
   } catch (e) { Wake.lock = null; }
 }
 
-/* ------------------------------------------------------------------ Taste am Kopfhörer (Versuch)
-   Ein Druck auf den Stiel der AirPods kommt bei einer Webseite nur an, wenn sie gerade etwas abspielt. Darum
-   spielt die Seite während der Aufnahme Stille und nimmt die Tasten über die Media Session entgegen:
-   einmal drücken = „höre es“, zweimal oder dreimal = „Ereignis“. Manche Safari-Versionen schalten mit dem Druck
-   stattdessen das Mikrofon stumm; das fängt onTrackMute ab (Merker, Aufnahme läuft weiter, wenn gleich wieder an). */
-const HP = { audio: null, url: '', on: false, since: 0, testing: false, testHit: false, testTimer: null, err: '' };
+/* ------------------------------------------------------------------ Taste der AirPods
+   Ein Druck auf den Stiel kommt bei einer Webseite nur an, wenn sie gerade etwas abspielt. Darum spielt die Seite ab dem
+   Start Stille und nimmt die Tasten über die Media Session entgegen: 1× = Wummern da/weg (wechselt zwischen ja und nein),
+   2× = anderes Geräusch, 3× = Mithören an/aus. Manche Safari-Versionen schalten mit dem Druck stattdessen das Mikrofon
+   stumm; das fängt onTrackMute ab und zählt es wie 1×. */
+const HP = { audio: null, url: '', on: false, since: 0, lastKey: -1e9, lastAct: 0, watch: false, err: '' };
 const HP_ACTS = ['play', 'pause', 'stop', 'nexttrack', 'previoustrack', 'togglemicrophone'];
+const KEY_GAP_MS = 1200;                   /* derselbe Druck kommt manchmal doppelt an (Taste und Stummschaltung) */
+const KEY_LABEL = { toggle: '1× (Wummern da/weg)', ereignis: '2× (anderes Geräusch)', mit: '3× (Mithören)' };
 function hpSupported() { return 'mediaSession' in navigator && typeof window.MediaMetadata === 'function'; }
 function silentWav() {
   const sr = 8000, n = sr, b = new ArrayBuffer(44 + 2 * n), v = new DataView(b);
@@ -676,48 +688,282 @@ function hpStart() {
       HP.audio.loop = true; HP.audio.setAttribute('playsinline', '');
       HP.url = URL.createObjectURL(silentWav()); HP.audio.src = HP.url;
     }
+    if (!HP.watch) { HP.audio.addEventListener('pause', hpPaused); HP.watch = true; }
+    HP.on = true; HP.since = performance.now(); HP.lastAct = performance.now(); HP.err = '';
     const p = HP.audio.play();
     if (p && p.catch) p.catch(e => { HP.err = (e && e.name) || String(e); });
-    navigator.mediaSession.metadata = new MediaMetadata({ title: 'Tiefton: Aufnahme', artist: 'Taste einmal = höre es, zweimal = Ereignis', album: 'Tiefton' });
+    navigator.mediaSession.metadata = new MediaMetadata({ title: 'Tiefton: Hörst du Wummern?', artist: '1× da/weg · 2× anderes Geräusch · 3× Mithören', album: 'Tiefton' });
     HP_ACTS.forEach(a => { try { navigator.mediaSession.setActionHandler(a, () => hpAction(a)); } catch (e) { /* diese Taste kennt der Browser nicht */ } });
     try { navigator.mediaSession.playbackState = 'playing'; } catch (e) { /* älterer Browser */ }
-    HP.on = true; HP.since = performance.now(); HP.err = '';
     return true;
   } catch (e) { HP.err = (e && e.message) || String(e); return false; }
 }
 function hpStop() {
-  clearTimeout(HP.testTimer); HP.testing = false;
+  KH.keyTest = false; clearTimeout(KH.keyTimer);
   if (!HP.on) return;
+  HP.on = false;
   HP_ACTS.forEach(a => { try { navigator.mediaSession.setActionHandler(a, null); } catch (e) { /* nicht gesetzt */ } });
   try { navigator.mediaSession.playbackState = 'none'; navigator.mediaSession.metadata = null; } catch (e) { /* älterer Browser */ }
   try { HP.audio.pause(); } catch (e) { /* schon still */ }
-  HP.on = false;
 }
+/* Wiedergabe angehalten, ohne dass kurz davor oder danach eine Taste kam: So hält iOS an, wenn die Kopfhörer getrennt werden */
+function hpPaused() {
+  if (!HP.on) return;
+  const t = performance.now();
+  setTimeout(() => {
+    if (!HP.on || Math.abs(HP.lastAct - t) < 900) return;
+    routeLost('Wiedergabe vom System angehalten (AirPods getrennt?)');
+    try { const p = HP.audio.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* bleibt still */ }
+  }, 400);
+}
+function keyKind(a) { return a === 'nexttrack' ? 'ereignis' : a === 'previoustrack' ? 'mit' : 'toggle'; }
 function hpAction(a) {
+  HP.lastAct = performance.now();
   if (a === 'togglemicrophone') { try { if (navigator.mediaSession.setMicrophoneActive) navigator.mediaSession.setMicrophoneActive(true); } catch (e) { /* nicht vorhanden */ } }
   if (a === 'pause' || a === 'play' || a === 'stop') {      /* weiter Stille spielen, sonst kommt der nächste Druck nicht an */
     try { const p = HP.audio && HP.audio.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* weiter still */ }
     try { navigator.mediaSession.playbackState = 'playing'; } catch (e) { /* älterer Browser */ }
   }
-  const kind = (a === 'nexttrack' || a === 'previoustrack') ? 'ereignis' : 'hoere';
-  if (R.phase === 'rec') addMark(kind, 'kopfhoerer');
-  else if (HP.testing) {
-    HP.testHit = true;
-    showMsg('hp-msg', 'Taste kommt an: ' + (kind === 'hoere' ? 'einmal gedrückt (höre es)' : 'zweimal gedrückt (Ereignis)') + '. Ob es auch während der Aufnahme geht, zeigt eine Probeaufnahme von 30 s: Die Merker stehen danach im Bild.', 'ok');
-  }
+  const kind = keyKind(a), p = performance.now();
+  if (KH.keyTest) { if (p - HP.lastKey >= KEY_GAP_MS) { HP.lastKey = p; khKeyHit(kind); } }
+  else if (inRun()) keyAct(kind, p);
 }
-function hpTestTap() {
+function keyAct(kind, p) {
+  if (p - HP.lastKey < KEY_GAP_MS) return false;
+  HP.lastKey = p;
+  const done = kind === 'toggle' ? answer('toggle', 'kopfhoerer', p) : kind === 'ereignis' ? otherNoise('kopfhoerer', p) : mitToggle('kopfhoerer');
+  if (done && inRun()) { R.keyN++; askUI(); }
+  return done;
+}
+
+/* ------------------------------------------------------------------ AirPods: Prüfung, Mithören, Bestätigungston
+   Mithören: das Signal des iPhone-Mikrofons, 20–200 Hz, verstärkt und begrenzt, auf die Kopfhörer. Die Aufnahme greift
+   den Eingang davor ab: Die WAV-Datei bleibt unberührt. Erlaubt ist das nur, wenn der Ton aus den Kopfhörern kommt und
+   nicht aus dem Lautsprecher, sonst käme er zurück ins Mikrofon: Die Prüfung spielt 1,2 s einen Piepton (1000 Hz) und
+   misst, ob das Mikrofon ihn hört. Wechseln die Audiogeräte, schaltet die Seite das Mithören sofort ab und prüft neu. */
+const KH = { ok: null, rise: null, at: 0, checking: null, keyTest: false, keyHits: [], keyTimer: null, mon: null, on: false, probeTimer: null, devKey: '', why: '' };
+const ROUTE_LIMIT_DB = 12;                 /* so viel lauter darf der Piepton im Mikrofon werden; mehr: er kommt aus dem Lautsprecher */
+const ANC_TEXT = { '': 'unbekannt', an: 'Geräuschunterdrückung an', transparenz: 'Transparenz', adaptiv: 'Adaptiv', aus: 'Geräuschunterdrückung aus' };
+function inRun() { return R.phase === 'countdown' || R.phase === 'rec'; }
+function routeVerdict(base, tone) {
+  const b = isNum(base) ? base : -200, t = isNum(tone) ? tone : -200, rise = t - b;
+  return { ok: rise < ROUTE_LIMIT_DB, rise: rise };
+}
+/* Piepton spielen und im Mikrofon messen: true = kommt aus den Kopfhörern, false = aus dem Lautsprecher, null = ging nicht */
+async function khRoute() {
+  if (KH.checking) return KH.checking;
+  const job = (async () => {
+    if (!A.ready || !A.ctx || !A.src) return null;
+    const ctx = A.ctx, src = A.src;
+    if (ctx.state !== 'running') { try { await Promise.race([ctx.resume(), sleep(800)]); } catch (e) { /* ruht */ } }
+    if (ctx.state !== 'running') return null;
+    const an = ctx.createAnalyser(), zero = ctx.createGain(), F0 = 1000;
+    an.fftSize = 4096; an.smoothingTimeConstant = 0; zero.gain.value = 0;
+    const buf = new Float32Array(an.frequencyBinCount), k0 = Math.round(F0 / (ctx.sampleRate / an.fftSize));
+    src.connect(an); an.connect(zero); zero.connect(ctx.destination);
+    const level = () => { an.getFloatFrequencyData(buf); let m = -Infinity; for (let k = k0 - 2; k <= k0 + 2; k++) if (buf[k] > m) m = buf[k]; return m; };
+    const take = async (ms, out) => { const t0 = performance.now(); while (performance.now() - t0 < ms) { await sleep(50); out.push(level()); } };
+    const base = [], tone = [];
+    try {
+      await take(600, base);
+      const osc = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + 0.02;
+      osc.frequency.value = F0;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.1, t + 0.01); g.gain.setValueAtTime(0.1, t + 1.19); g.gain.linearRampToValueAtTime(0, t + 1.2);
+      osc.connect(g); g.connect(ctx.destination); osc.start(t); osc.stop(t + 1.25);
+      await sleep(300); await take(800, tone); await sleep(250);
+      try { osc.disconnect(); g.disconnect(); } catch (e) { /* schon getrennt */ }
+    } finally {
+      try { src.disconnect(an); } catch (e) { /* schon getrennt */ }
+      try { an.disconnect(); zero.disconnect(); } catch (e) { /* schon getrennt */ }
+    }
+    const v = routeVerdict(median(base), median(tone));
+    KH.ok = v.ok; KH.rise = v.rise; KH.at = Date.now(); KH.why = v.ok ? '' : 'Piepton im Mikrofon (Lautsprecher)';
+    return v.ok;
+  })();
+  KH.checking = job;
+  khUI();
+  try { return await job; } catch (e) { return null; } finally { KH.checking = null; khUI(); }
+}
+/* „AirPods prüfen“: Piepton aus den AirPods? gehört? kommen die Tasten an? */
+async function khTestTap() {
+  if (R.phase !== 'idle' || KH.keyTest || KH.checking) return;
+  unlockAudio();
+  if (!A.ready) { showMsg('kh-msg', 'Erst oben „Mikrofon, Standort und Kompass freigeben“ tippen, dann prüfen.', 'wait'); return; }
+  const keys = hpStart();                  /* im Tippen: Stille abspielen, damit die Taste ankommt */
+  if (KH.on) mitSet(false, 'pruefung');
+  showMsg('kh-msg', 'Prüfe: Gleich kommt 1 s lang ein Piepton …', 'wait');
+  const ok = await khRoute();
+  const stop = (text, cls) => { hpStop(); showMsg('kh-msg', text, cls); khUI(); };
+  if (ok === null) { stop('Prüfung nicht möglich: Der Ton ruht. Noch einmal tippen.', 'bad'); return; }
+  if (!ok) { stop('Der Piepton kam im iPhone-Mikrofon an (' + fmtSigned(round(KH.rise, 0), 0) + ' dB): Der Ton geht über den Lautsprecher, nicht über die AirPods. Mithören und Bestätigungston bleiben aus. AirPods verbinden, dann neu prüfen.', 'bad'); return; }
+  const heard = await ask('Piepton gehört?', 'Hast du eben in den AirPods einen kurzen Piepton gehört?', 'Ja, gehört', 'Nein');
+  if (!heard) { KH.ok = false; KH.why = 'Piepton nicht in den AirPods gehört'; stop('Piepton nicht in den AirPods gehört: Lautstärke hochstellen oder AirPods neu verbinden, dann neu prüfen. Mithören bleibt aus.', 'bad'); return; }
+  if (!keys) { stop('Der Ton kommt aus den AirPods: Mithören geht. Die Taste nimmt dieser Browser nicht an: Antworten auf dem Bildschirm tippen.', 'ok'); return; }
+  KH.keyTest = true; KH.keyHits = [];
+  showMsg('kh-msg', 'Der Ton kommt aus den AirPods: Mithören geht. Jetzt am Stiel drücken: 1×, dann 2×, dann 3× (20 s Zeit) …', 'wait');
+  clearTimeout(KH.keyTimer);
+  KH.keyTimer = setTimeout(khKeyEnd, 20000);
+  khUI();
+}
+function khKeyHit(kind) {
+  if (KH.keyHits.indexOf(kind) < 0) KH.keyHits.push(kind);
+  beep(kind === 'toggle' ? 'ja' : kind === 'ereignis' ? 'ereignis' : 'mit_an');
+  showMsg('kh-msg', 'Angekommen: ' + KH.keyHits.map(k => KEY_LABEL[k]).join(', ') + (KH.keyHits.length < 3 ? '. Weiter drücken …' : '.'), 'ok');
+  if (KH.keyHits.length === 3) { clearTimeout(KH.keyTimer); KH.keyTimer = setTimeout(khKeyEnd, 1500); }
+}
+function khKeyEnd() {
+  const hits = KH.keyHits.slice();
+  KH.keyTest = false;
+  if (R.phase === 'idle') hpStop();
+  const got = ['toggle', 'ereignis', 'mit'].map(k => KEY_LABEL[k] + (hits.indexOf(k) >= 0 ? ' kommt an' : ' kam nicht an')).join(' · ');
+  showMsg('kh-msg', hits.length ? 'AirPods geprüft: Der Ton kommt aus den AirPods. Taste ' + got + '. Ob Safari die Taste auch während der Aufnahme weitergibt, zeigt eine Probeaufnahme.' :
+    'Der Ton kommt aus den AirPods, aber kein Tastendruck kam an: Antworten auf dem Bildschirm tippen.', hits.length ? 'ok' : 'wait');
+  khUI();
+}
+/* Begrenzer am Ende der Kette: weich, höchstens c (0,25 = −12 dB unter Vollausschlag) */
+function softClip(c) { const n = 1025, k = new Float32Array(n); for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; k[i] = c * Math.tanh(x / c); } return k; }
+function monBuild() {
+  const ctx = A.ctx;
+  if (KH.mon && KH.mon.ctx === ctx && KH.mon.src === A.src) return KH.mon;
+  monDrop();
+  if (!ctx || !A.src) return null;
+  const hp = ctx.createBiquadFilter(), lp1 = ctx.createBiquadFilter(), lp2 = ctx.createBiquadFilter();
+  hp.type = 'highpass'; hp.frequency.value = 20; hp.Q.value = Math.SQRT1_2;
+  [lp1, lp2].forEach(f => { f.type = 'lowpass'; f.frequency.value = 200; f.Q.value = Math.SQRT1_2; });
+  const gain = ctx.createGain(); gain.gain.value = Math.pow(10, S.mitDb / 20);
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -30; comp.knee.value = 6; comp.ratio.value = 20; comp.attack.value = 0.002; comp.release.value = 0.25;
+  const clip = ctx.createWaveShaper(); clip.curve = softClip(0.25);
+  const out = ctx.createGain(); out.gain.value = 0;
+  A.src.connect(hp); hp.connect(lp1); lp1.connect(lp2); lp2.connect(gain); gain.connect(comp); comp.connect(clip); clip.connect(out); out.connect(ctx.destination);
+  KH.mon = { ctx: ctx, src: A.src, first: hp, nodes: [hp, lp1, lp2, gain, comp, clip, out], gain: gain, out: out };
+  return KH.mon;
+}
+function monDrop() {
+  const m = KH.mon;
+  KH.mon = null;
+  if (!m) return;
+  try { m.out.gain.cancelScheduledValues(0); m.out.gain.value = 0; } catch (e) { /* zu */ }
+  try { m.src.disconnect(m.first); } catch (e) { /* schon getrennt */ }
+  m.nodes.forEach(n => { try { n.disconnect(); } catch (e) { /* schon getrennt */ } });
+}
+function mitAllowed() { return S.kh === 'airpods' && KH.ok === true && A.ready && !!A.ctx && A.ctx.state === 'running'; }
+function mitSet(on, src) {
+  if (on && !mitAllowed()) return false;
+  if (on) {
+    const m = monBuild();
+    if (!m) return false;
+    const t = m.ctx.currentTime;
+    m.gain.gain.setTargetAtTime(Math.pow(10, S.mitDb / 20), t, 0.02);
+    m.out.gain.cancelScheduledValues(t); m.out.gain.setTargetAtTime(1, t, 0.05);
+  } else if (KH.mon) {
+    const m = KH.mon, t = m.ctx.currentTime;
+    m.out.gain.cancelScheduledValues(t); m.out.gain.setTargetAtTime(0, t, 0.02);
+  }
+  if (on !== KH.on) {
+    KH.on = on;
+    if (inRun()) {
+      const p = performance.now();
+      if (on) { R.mit.push([p, null]); R.mitDbUsed = S.mitDb; }
+      else if (R.mit.length && R.mit[R.mit.length - 1][1] === null) R.mit[R.mit.length - 1][1] = p;
+    }
+  }
+  if (!on) { clearTimeout(KH.probeTimer); KH.probeTimer = null; }
+  khUI(); askUI();
+  return true;
+}
+function mitToggle(src) {
+  if (S.kh !== 'airpods' || (inRun() && !R.kh)) return false;
+  const say = t => { if (inRun()) { R.last = t + (src === 'kopfhoerer' ? ' (AirPods)' : ''); askUI(); } };
+  if (KH.on) { mitSet(false, src); beep('mit_aus'); say('„Mithören aus“'); return true; }
+  if (KH.ok === true) {
+    const ok = mitSet(true, src);
+    if (ok) { beep('mit_an'); say('„Mithören an“'); } else toast('Mithören geht gerade nicht');
+    return ok;
+  }
+  /* noch nicht oder nach einem Gerätewechsel nicht mehr geprüft: erst prüfen (Piepton), dann an */
+  toast('Prüfe die AirPods (Piepton) …');
+  const run = R;
+  khRoute().then(ok => {
+    if (ok && (R === run || !inRun())) { if (mitSet(true, src)) { beep('mit_an'); say('„Mithören an“'); } }
+    else if (ok === false) toast('Mithören gesperrt: Der Piepton kam im Mikrofon an (Lautsprecher)');
+    else if (ok === null) toast('Prüfung nicht möglich');
+  });
+  return true;
+}
+function setMitDb(v) {
+  v = Math.max(0, Math.min(80, Math.round(Number(v) / 5) * 5));
+  if (!isNum(v)) return;
+  S.mitDb = v; saveS();
+  if (KH.mon) KH.mon.gain.gain.setTargetAtTime(Math.pow(10, v / 20), KH.mon.ctx.currentTime, 0.05);
+  if (inRun() && KH.on) R.mitDbUsed = v;
+  khUI();
+}
+/* Probe in den Einstellungen: Mithören ohne Aufnahme, endet nach 2 min von selbst */
+function mitProbeTap() {
   if (R.phase !== 'idle') return;
-  if (!hpSupported()) { showMsg('hp-msg', 'Dieser Browser nimmt keine Kopfhörer-Tasten an.', 'bad'); return; }
-  if (!hpStart()) { showMsg('hp-msg', 'Konnte nicht starten' + (HP.err ? ': ' + HP.err : '') + '.', 'bad'); return; }
-  HP.testing = true; HP.testHit = false;
-  showMsg('hp-msg', 'Jetzt am Kopfhörer einmal drücken, dann zweimal (20 s Zeit) …', 'wait');
-  clearTimeout(HP.testTimer);
-  HP.testTimer = setTimeout(() => {
-    if (R.phase !== 'idle') return;
-    const hit = HP.testHit; hpStop();
-    if (!hit) showMsg('hp-msg', 'Kein Tastendruck angekommen' + (HP.err ? ' (' + HP.err + ')' : '') + '. Dann die Merker auf dem Bildschirm antippen.', 'bad');
-  }, 20000);
+  unlockAudio();
+  if (KH.on) { mitSet(false, 'probe'); return; }
+  if (!mitSet(true, 'probe')) { showMsg('kh-msg', 'Erst „AirPods prüfen“.', 'wait'); return; }
+  clearTimeout(KH.probeTimer);
+  KH.probeTimer = setTimeout(() => { if (R.phase === 'idle' && KH.on) mitSet(false, 'probe'); }, 120000);
+}
+/* Bestätigungston, nur über die AirPods (geprüft): zwei hohe = ja, ein tiefer = nein, ein kurzer = anderes Geräusch,
+   steigend = Mithören an, fallend = aus */
+const BEEPS = { ja: [[1000, 0, 0.07], [1000, 0.13, 0.07]], nein: [[600, 0, 0.16]], ereignis: [[800, 0, 0.05]],
+  mit_an: [[500, 0, 0.09], [900, 0.11, 0.09]], mit_aus: [[900, 0, 0.09], [500, 0.11, 0.09]] };
+function beep(kind) {
+  if (S.kh !== 'airpods' || KH.ok !== true || !A.ctx || A.ctx.state !== 'running') return;
+  const ctx = A.ctx, t0 = ctx.currentTime + 0.02;
+  (BEEPS[kind] || []).forEach(b => {
+    const o = ctx.createOscillator(), g = ctx.createGain(), a = t0 + b[1], e = a + b[2];
+    o.frequency.value = b[0];
+    g.gain.setValueAtTime(0, a); g.gain.linearRampToValueAtTime(0.06, a + 0.008); g.gain.setValueAtTime(0.06, e - 0.008); g.gain.linearRampToValueAtTime(0, e);
+    o.connect(g); g.connect(ctx.destination); o.start(a); o.stop(e + 0.01);
+    o.onended = () => { try { o.disconnect(); g.disconnect(); } catch (x) { /* schon getrennt */ } };
+  });
+}
+/* Audiogeräte haben gewechselt (AirPods getrennt oder verbunden): Mithören sofort aus, vor dem nächsten Mal neu prüfen */
+function routeLost(why) {
+  const was = KH.on;
+  if (was) mitSet(false, 'geraet');
+  KH.ok = null; KH.why = why;
+  if (inRun()) R.dev.push(performance.now());
+  if (was) toast('Mithören aus: ' + why);
+  khUI();
+}
+async function devKey() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return '';
+  try {
+    return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' || d.kind === 'audiooutput')
+      .map(d => d.kind + ':' + d.deviceId + ':' + d.label).sort().join('|');
+  } catch (e) { return ''; }
+}
+async function onDevChange() {
+  const k = await devKey();
+  if (k === KH.devKey) return;
+  const first = !KH.devKey;
+  KH.devKey = k;
+  listDevices();
+  if (!first) routeLost('Audiogeräte haben gewechselt');
+}
+function khUI() {
+  const air = S.kh === 'airpods', idle = R.phase === 'idle', run = inRun();
+  $('kh-box').hidden = !air;
+  $('o-mitdb').textContent = '+' + S.mitDb + ' dB';
+  if ($('s-mitdb').value !== String(S.mitDb)) $('s-mitdb').value = String(S.mitDb);
+  if ($('r-mitdb').value !== String(S.mitDb)) $('r-mitdb').value = String(S.mitDb);
+  $('b-khtest').disabled = !idle || KH.keyTest || !!KH.checking;
+  const pb = $('b-mitprobe');
+  pb.disabled = !idle || KH.ok !== true;
+  pb.textContent = idle && KH.on ? 'Mithören beenden' : 'Mithören ausprobieren';
+  $('kh-state').textContent = KH.checking ? 'Prüfe …' :
+    KH.ok === true ? 'Geprüft: Der Ton kommt aus den AirPods (Piepton im Mikrofon ' + fmtSigned(round(KH.rise, 0), 0) + ' dB).' :
+    KH.ok === false ? 'Gesperrt: ' + (KH.why || 'Piepton im Mikrofon') + '. Neu prüfen.' :
+    KH.why ? KH.why + ': vor dem Mithören neu prüfen.' : 'Noch nicht geprüft. Sonst prüft die Seite beim Start kurz selbst (Piepton).';
+  const k = run && !!R.kh;
+  $('b-mit').hidden = !k; $('mit-row').hidden = !k; $('ask-keys').hidden = !(run && R.hp);
+  $('b-mit').textContent = 'Mithören: ' + (KH.on ? 'an' : 'aus'); $('b-mit').setAttribute('aria-pressed', String(KH.on));
 }
 
 /* ------------------------------------------------------------------ Freigabe und Live-Anzeige */
@@ -830,9 +1076,10 @@ function updateButtons() {
   if (!A.ready) { eb.hidden = false; eb.disabled = A.opening; eb.textContent = A.opening ? 'Wird freigegeben …' : 'Mikrofon, Standort und Kompass freigeben'; }
   else if (A.ctx && A.ctx.state !== 'running') { eb.hidden = false; eb.disabled = false; eb.textContent = 'Ton starten (für den Pegel)'; }
   else eb.hidden = true;
-  ['s-dur', 's-delay', 's-fmt', 's-dev', 's-note', 's-ua', 's-vib', 's-hp', 'b-hptest'].forEach(id => { $(id).disabled = busy || ((id === 's-hp' || id === 'b-hptest') && !hpSupported()); });
+  ['s-dur', 's-delay', 's-fmt', 's-dev', 's-note', 's-ua', 's-vib', 's-kh', 's-anc', 's-mit'].forEach(id => { $(id).disabled = busy; });
   $('b-reconnect').disabled = busy;
-  $('marks').hidden = R.phase !== 'rec';
+  $('ask').hidden = !run;
+  khUI();
   $('b-share').disabled = !V.files || busy;
 }
 
@@ -846,18 +1093,35 @@ function startTap() {
   keepAwake(true);
   S.note = ($('s-note').value || '').trim(); saveS();
   /* volle Minute: zwei Telefone mit „volle Minute“ beginnen gleichzeitig (Uhr des Telefons), mindestens 4 s Vorlauf */
-  const now = Date.now(), minute = S.delay < 0;
-  const until = minute ? Math.ceil((now + 4000) / 60000) * 60000 : now + S.delay * 1000;
+  const now = Date.now(), minute = S.delay < 0, kh = S.kh === 'airpods', check = kh && KH.ok !== true;
+  let until = minute ? Math.ceil((now + 4000) / 60000) * 60000 : now + S.delay * 1000;
+  if (check) until = Math.max(until, now + 2600);          /* Zeit für die Prüfung der AirPods (Piepton 1,2 s) */
   R = { phase: 'countdown', dur: S.dur, delay: round((until - now) / 1000, 1), minute: minute, fmt: S.fmt, ua: S.ua, note: S.note, until: until,
     chunks: [], got: 0, want: 0, nc: 0, startMs: 0, startPerf: 0, ori: [], clipSeen: 0, interrupted: '', spOn: false,
-    vib: S.vib ? (Motion.on ? 'on' : Motion.state) : 'off', motion: null, marks: [], mutes: [], muteTimer: null, hp: false };
-  if (S.hp) R.hp = hpStart();              /* im Tippen: Stille abspielen, damit die Kopfhörer-Taste ankommt */
-  $('mark-note').textContent = R.hp ? 'Kopfhörer-Taste: einmal drücken = höre es, zweimal = Ereignis.' : '';
+    vib: S.vib ? (Motion.on ? 'on' : Motion.state) : 'off', motion: null, marks: [], mutes: [], muteTimer: null, hp: false,
+    kh: kh, anc: kh ? S.anc : '', ans: [], state: null, stateP: 0, mit: [], mitDbUsed: null, dev: [], keyN: 0,
+    check: '', checking: check, micLabel: A.label || '', last: '' };
+  if (kh) R.hp = hpStart();                /* im Tippen: Stille abspielen, damit die Taste der AirPods ankommt */
+  if (KH.on) { R.mit.push([performance.now(), null]); R.mitDbUsed = S.mitDb; }   /* Mithören lief schon (Probe): läuft weiter */
+  $('mark-note').textContent = '';
+  if (kh) {
+    const run = R;
+    const go = () => {
+      run.checking = false;
+      const rise = fmtSigned(round(KH.rise, 0), 0) + ' dB';
+      run.check = KH.ok === true ? 'bestanden (Piepton im Mikrofon ' + rise + ')' : KH.ok === false ? 'nicht bestanden (Piepton im Mikrofon ' + rise + '), Mithören gesperrt' : 'nicht möglich';
+      if (R !== run || !inRun()) return;
+      if (S.mit && KH.ok === true && !KH.on && mitSet(true, 'start')) beep('mit_an');
+      if (KH.ok !== true) toast(KH.ok === false ? 'AirPods-Prüfung: Der Ton kommt aus dem Lautsprecher. Mithören bleibt aus.' : 'AirPods-Prüfung nicht möglich');
+      khUI(); askUI();
+    };
+    if (check) khRoute().then(go); else go();
+  }
   $('sec-run').hidden = false;
   $('sec-run').scrollIntoView({ block: 'center', behavior: 'smooth' });
   R.timer = setInterval(runTick, 200);
   R.beginTimer = setTimeout(() => { if (R.phase === 'countdown') begin(); }, Math.max(0, until - Date.now()));
-  updateButtons(); runTick();
+  updateButtons(); runTick(); askUI();
 }
 function clockText(ms) { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
 function runTick() {
@@ -867,17 +1131,24 @@ function runTick() {
     $('run-what').textContent = R.minute ? 'Aufnahme beginnt um ' + clockText(R.until) + ', in' : 'Aufnahme beginnt in';
     $('run-big').textContent = left + ' s';
     $('run-prog').style.width = '0%';
-    $('run-hint').textContent = R.minute ? 'Telefon ablegen. Alle Telefone mit „volle Minute“ beginnen gleichzeitig.' : 'Telefon ablegen und nicht mehr berühren.';
+    $('run-hint').textContent = R.checking ? 'Prüfe die AirPods: kurzer Piepton …' : R.minute ? 'Telefon ablegen. Alle Telefone mit „volle Minute“ beginnen gleichzeitig.' : 'Telefon ablegen und nicht mehr berühren.';
     setStatus(R.minute ? 'Warte auf die volle Minute' : 'Startverzögerung läuft', 'busy');
+    askUI();
   } else if (R.phase === 'rec') {
     const left = Math.max(0, (R.want - R.got) / A.rate);
     $('run-what').textContent = 'Aufnahme läuft';
     $('run-big').textContent = Math.ceil(left) + ' s';
     $('run-prog').style.width = (100 * R.got / R.want).toFixed(1) + '%';
     const h = $('run-hint');
-    h.textContent = A.muted ? 'Mikrofon stumm! Kopfhörer-Taste gleich noch einmal drücken, sonst endet die Aufnahme.' :
-      R.clipSeen ? 'Übersteuert! Der Pegel ist zu hoch.' : 'Nicht berühren, Seite offen lassen. Merker antippen, wenn du es hörst.';
+    h.textContent = A.muted ? 'Mikrofon stumm! Taste am AirPod gleich noch einmal drücken, sonst endet die Aufnahme.' :
+      R.clipSeen ? 'Übersteuert! Der Pegel ist zu hoch.' : 'Telefon nicht berühren, Seite offen lassen.';
     h.classList.toggle('bad', A.muted || R.clipSeen > 0);
+    if (A.track && (A.track.label || '') !== R.micLabel) {        /* das Mikrofon hat gewechselt */
+      R.micLabel = A.track.label || ''; R.dev.push(performance.now());
+      if (KH.on) mitSet(false, 'geraet');
+      toast('Mikrofon hat gewechselt: ' + (R.micLabel || 'unbekannt'));
+    }
+    askUI();
     if (Date.now() - R.lastData > 3000) interrupt('Das Mikrofon lieferte keine Werte mehr');
   }
 }
@@ -896,33 +1167,67 @@ function begin() {
   updateButtons();
   runTick();
 }
-/* Merker: Zeit nach der Uhr der Seite (performance.now), beim Speichern in Sekunden ab Beginn der Tonaufnahme */
-function addMark(kind, src, when) {
-  if (R.phase !== 'rec' || !R.marks) return false;
+/* Antworten auf „Hörst du gerade Wummern?“: Ja oder Nein gilt ab dem Tippen bis zur anderen Antwort; schon in der
+   Startverzögerung möglich (die letzte gilt dann ab Beginn). „Anderes Geräusch“ ist ein Zeitpunkt. Zeiten nach der Uhr
+   der Seite (performance.now), beim Speichern in Sekunden ab Beginn der Tonaufnahme. */
+function flashBtn(id) { const b = $(id); b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash'); }
+function answer(v, src, when) {
+  if (!inRun()) return false;
   const p = isNum(when) ? when : performance.now();
-  if (src === 'kopfhoerer') {
-    const prev = R.marks.filter(m => m.src === 'kopfhoerer').pop();
-    if (prev && p - prev.p < 1200) return false;          /* derselbe Druck kommt manchmal doppelt an */
-  }
-  R.marks.push({ kind: kind, src: src, p: p });
-  const n1 = R.marks.filter(m => m.kind === 'hoere').length, n2 = R.marks.length - n1;
-  const t = R.startPerf ? Math.max(0, (p - R.startPerf) / 1000) : 0;
-  $('mark-note').textContent = 'Höre es: ' + n1 + ' · Ereignis: ' + n2 + ' · zuletzt ' + (kind === 'hoere' ? '„höre es“' : '„Ereignis“') + ' bei ' + fmt(t, 0) + ' s' + (src === 'kopfhoerer' ? ' (Kopfhörer)' : '');
-  const b = $(kind === 'hoere' ? 'b-hear' : 'b-event');
-  b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
+  if (v === 'toggle') v = R.state === 'ja' ? 'nein' : 'ja';
+  if (v !== R.state) { R.ans.push({ v: v, src: src, p: p }); R.state = v; R.stateP = p; }
+  R.last = (v === 'ja' ? '„Ja“' : '„Nein“') + (src === 'kopfhoerer' ? ' (AirPods)' : '');
+  beep(v); flashBtn(v === 'ja' ? 'b-ja' : 'b-nein'); askUI();
   return true;
 }
-/* Merker und Stummschaltungen in Sekunden ab Beginn der Tonaufnahme */
+function otherNoise(src, when) {
+  if (!inRun()) return false;
+  const p = isNum(when) ? when : performance.now();
+  R.marks.push({ kind: 'ereignis', src: src, p: p });
+  R.last = '„anderes Geräusch“' + (src === 'kopfhoerer' ? ' (AirPods)' : '');
+  beep('ereignis'); flashBtn('b-event'); askUI();
+  return true;
+}
+function askUI() {
+  if (!inRun() || !R.ans) return;
+  const s = R.state, since = R.stateP ? Math.max(0, (performance.now() - R.stateP) / 1000) : 0;
+  $('b-ja').setAttribute('aria-pressed', String(s === 'ja'));
+  $('b-nein').setAttribute('aria-pressed', String(s === 'nein'));
+  $('ask-state').textContent = s === 'ja' ? 'Jetzt: Wummern, seit ' + fmt(since) + ' s' : s === 'nein' ? 'Jetzt: kein Wummern, seit ' + fmt(since) + ' s' : 'Noch keine Antwort';
+  const ne = R.marks.filter(m => m.kind === 'ereignis').length, parts = [];
+  if (R.ans.length) parts.push('Antworten: ' + R.ans.length);
+  if (ne) parts.push('anderes Geräusch: ' + ne);
+  if (R.keyN) parts.push('über die AirPods: ' + R.keyN);
+  if (R.last) parts.push('zuletzt ' + R.last);
+  $('mark-note').textContent = parts.join(' · ');
+  $('b-mit').textContent = 'Mithören: ' + (KH.on ? 'an' : 'aus'); $('b-mit').setAttribute('aria-pressed', String(KH.on));
+}
+/* Antworten, Merker, Mithören, Stummschaltungen und Gerätewechsel in Sekunden ab Beginn der Tonaufnahme */
 function marksRel(run, durS) {
   const sp = run.startPerf || (performance.now() - (Date.now() - run.endMs) - durS * 1000);
   const rel = p => (p - sp) / 1000, inside = t => t >= -0.5 && t <= durS + 0.5, clamp = t => Math.max(0, Math.min(durS, t));
-  const of = kind => (run.marks || []).filter(m => m.kind === kind).map(m => rel(m.p)).filter(inside).map(clamp).sort((a, b) => a - b);
-  const stumm = (run.mutes || []).map(iv => [rel(iv[0]), iv[1] === null ? durS : rel(iv[1])])
-    .filter(iv => iv[1] >= 0 && iv[0] <= durS).map(iv => [clamp(iv[0]), clamp(iv[1])]);
-  return { hoere: of('hoere'), ereignis: of('ereignis'), stumm: stumm, hp: (run.marks || []).filter(m => m.src === 'kopfhoerer').length };
+  const ivs = list => (list || []).map(iv => [rel(iv[0]), iv[1] === null ? durS : rel(iv[1])])
+    .filter(iv => iv[1] > 0 && iv[0] < durS).map(iv => [clamp(iv[0]), clamp(iv[1])]).filter(iv => iv[1] > iv[0]);
+  const ereignis = (run.marks || []).filter(m => m.kind === 'ereignis').map(m => rel(m.p)).filter(inside).map(clamp).sort((a, b) => a - b);
+  /* Ja/Nein: die letzte Antwort vor Beginn gilt ab 0, jede spätere bis zur nächsten oder bis zum Ende */
+  const ans = (run.ans || []).map(a => ({ v: a.v, t: rel(a.p) })).filter(a => a.t <= durS).sort((a, b) => a.t - b.t);
+  const ja = [], nein = [];
+  let cur = null, from = 0;
+  ans.forEach(a => {
+    const t = Math.max(0, a.t);
+    if (a.v === cur) return;
+    if (cur && t > from) (cur === 'ja' ? ja : nein).push([from, t]);
+    cur = a.v; from = t;
+  });
+  if (cur && durS > from) (cur === 'ja' ? ja : nein).push([from, durS]);
+  const sum = list => list.reduce((x, iv) => x + iv[1] - iv[0], 0);
+  return { ja: ja, nein: nein, ereignis: ereignis, stumm: ivs(run.mutes), mit: ivs(run.mit),
+    dev: (run.dev || []).map(rel).filter(inside).map(clamp).sort((a, b) => a - b),
+    hp: run.keyN || 0, n: ans.length, jaPct: durS > 0 ? 100 * sum(ja) / durS : 0, neinPct: durS > 0 ? 100 * sum(nein) / durS : 0 };
 }
 function stopRun(run) {
   clearInterval(run.timer); clearInterval(run.oriTimer); clearTimeout(run.beginTimer); clearTimeout(run.muteTimer);
+  if (KH.on) mitSet(false, 'ende');
   if (run.hp) hpStop();
   run.spOn = false;
   if (Motion.rec) { run.motion = Motion.rec; Motion.rec = null; }
@@ -1020,7 +1325,8 @@ function vibNoteOf(run, vib) {
   return 'keine Werte';
 }
 async function buildMeta(run, ch, start, end, chNote, vib) {
-  const mk = run.markT || { hoere: [], ereignis: [], stumm: [], hp: 0 };
+  const mk = run.markT || { ja: [], nein: [], ereignis: [], stumm: [], mit: [], dev: [], hp: 0, n: 0, jaPct: 0, neinPct: 0 };
+  const ivText = a => a.map(iv => iv[0].toFixed(1) + '-' + iv[1].toFixed(1)).join(' ');
   const pos = posSummary(start.getTime(), end.getTime());
   const ori = oriSummary(run.ori);
   const st = sampleStats(ch);
@@ -1056,10 +1362,14 @@ async function buildMeta(run, ch, start, end, chNote, vib) {
     vib_strongest: vib ? vib.names[vib.strongest] : '',
     vib_gravity_ms2: vib ? round(vib.g, 3) : null, vib_units_raw: vib ? vib.units : '',
     vib_note: vibNoteOf(run, vib),
-    hoere_es_n: mk.hoere.length, hoere_es_s: mk.hoere.map(t => t.toFixed(1)).join(' '),
+    wummern_ja_s: ivText(mk.ja), wummern_nein_s: ivText(mk.nein),
+    wummern_ja_pct: mk.n ? round(mk.jaPct, 1) : null, wummern_nein_pct: mk.n ? round(mk.neinPct, 1) : null, wummern_antworten_n: mk.n,
     ereignis_n: mk.ereignis.length, ereignis_s: mk.ereignis.map(t => t.toFixed(1)).join(' '),
-    merker_kopfhoerer_n: mk.hp, kopfhoerer_taste: run.hp ? 'an' : '',
-    stumm_s: mk.stumm.map(iv => iv[0].toFixed(1) + '-' + iv[1].toFixed(1)).join(' '),
+    merker_kopfhoerer_n: mk.hp,
+    kopfhoerer: run.kh ? 'AirPods' : 'ohne', geraeuschunterdrueckung: run.kh ? ANC_TEXT[run.anc] || 'unbekannt' : '',
+    mithoeren_s: ivText(mk.mit), mithoeren_db: mk.mit.length && isNum(run.mitDbUsed) ? run.mitDbUsed : null,
+    airpods_pruefung: run.kh ? (run.check || 'nicht abgeschlossen') : '',
+    stumm_s: ivText(mk.stumm), geraetewechsel_s: mk.dev.map(t => t.toFixed(1)).join(' '),
     start_mode: run.minute ? 'volle Minute' : '',
     interrupted: run.interrupted || '',
     note: run.note || '',
@@ -1081,7 +1391,9 @@ const COLS = ['file_wav', 'start_local', 'start_utc', 'utc_offset', 'duration_s'
   'vib_up_rms_ms2', 'vib_up_peak_ms2', 'vib_up_fmax_hz', 'vib_h1_name', 'vib_h1_rms_ms2', 'vib_h1_peak_ms2', 'vib_h1_fmax_hz',
   'vib_h2_name', 'vib_h2_rms_ms2', 'vib_h2_peak_ms2', 'vib_h2_fmax_hz', 'vib_strongest',
   'vib_gravity_ms2', 'vib_units_raw', 'vib_note', 'interrupted', 'note',
-  'hoere_es_n', 'hoere_es_s', 'ereignis_n', 'ereignis_s', 'merker_kopfhoerer_n', 'kopfhoerer_taste', 'stumm_s',
+  'wummern_ja_s', 'wummern_nein_s', 'wummern_ja_pct', 'wummern_nein_pct', 'wummern_antworten_n', 'ereignis_n', 'ereignis_s',
+  'merker_kopfhoerer_n', 'kopfhoerer', 'geraeuschunterdrueckung', 'mithoeren_s', 'mithoeren_db', 'airpods_pruefung', 'stumm_s',
+  'geraetewechsel_s', 'hoere_es_n', 'hoere_es_s',
   'channels_note', 'mic_sample_rate_hz', 'capture_path', 'duration_set_s', 'delay_s', 'start_mode', 'time_zone', 'device', 'app_version'];
 function csvCell(v) {
   if (v === null || v === undefined) return '';
@@ -1115,7 +1427,10 @@ function wavComment(m) {
     ['altitude_m', m.altitude_m], ['top_heading_deg', m.top_heading_deg], ['back_heading_deg', m.back_heading_deg], ['tilt_deg', m.tilt_deg],
     ['compass_north', m.compass_north], ['echo_cancellation', m.echo_cancellation], ['noise_suppression', m.noise_suppression],
     ['auto_gain_control', m.auto_gain_control], ['input', m.input_label], ['interrupted', m.interrupted], ['note', m.note],
-    ['hoere_es_s', m.hoere_es_s], ['ereignis_s', m.ereignis_s], ['stumm_s', m.stumm_s], ['start_mode', m.start_mode]];
+    ['wummern_ja_s', m.wummern_ja_s], ['wummern_nein_s', m.wummern_nein_s], ['ereignis_s', m.ereignis_s],
+    ['kopfhoerer', m.kopfhoerer === 'AirPods' ? 'AirPods' : ''], ['geraeuschunterdrueckung', m.geraeuschunterdrueckung],
+    ['mithoeren_s', m.mithoeren_s], ['mithoeren_db', m.mithoeren_db], ['stumm_s', m.stumm_s], ['geraetewechsel_s', m.geraetewechsel_s],
+    ['start_mode', m.start_mode]];
   return kv.filter(p => p[1] !== null && p[1] !== undefined && p[1] !== '').map(p => p[0] + '=' + p[1]).join('; ');
 }
 function encodeWav(ch, rate, format, meta) {
@@ -1337,7 +1652,7 @@ function spectroImage(an, dyn, hiFixed) {
 }
 /* Aufteilung: Spektrogramm des Tons; darunter, falls aufgenommen, die Bodenschwingung in drei Richtungen (Verläufe,
    Spektrogramme, alle mit derselben Zeitachse, und ihr mittleres Spektrum); zuletzt das mittlere Spektrum des Tons */
-function figLayout(W, f, nHead, hasVib) {
+function figLayout(W, f, nHead, hasVib, legRows) {
   const L = { f: f, pad: Math.round(f * 1.1), W: W };
   L.headH = nHead ? Math.round(f * 0.6 + nHead * f * 1.45 + f * 0.4) : 0;
   L.x0 = Math.round(f * 5.4);
@@ -1346,6 +1661,7 @@ function figLayout(W, f, nHead, hasVib) {
   let y = L.headH + Math.round(f * 2.1);
   L.p1 = { y: y, h: H(ex ? 0.42 : 0.62, 15) };
   y += L.p1.h + Math.round(f * 5.1);
+  if (legRows) { L.legY = L.p1.y + L.p1.h + Math.round(f * 3.3); y += Math.round(f * (0.3 + legRows * 1.3)); }
   if (hasVib) {
     L.pt = []; L.pg = [];
     for (let i = 0; i < 3; i++) { L.pt.push({ y: y, h: H(ex ? 0.065 : 0.13, 4.2) }); y += L.pt[i].h + Math.round(f * (i < 2 ? 0.6 : 2.6)); }
@@ -1378,7 +1694,9 @@ function drawFigure(g, L, an, wl, meta, dyn, head, vib, vsp) {
       y += Math.round(f * 1.45);
     });
   }
-  drawSpectro(g, L, an, dyn, L.p1, { title: 'Ton: Spektrogramm 0–' + fmt(an.top) + ' Hz', cb: 'dB (relativ)', dur: an.dur, details: true, marks: marksOf(meta) });
+  const mk = marksOf(meta);
+  drawSpectro(g, L, an, dyn, L.p1, { title: 'Ton: Spektrogramm 0–' + fmt(an.top) + ' Hz', cb: 'dB (relativ)', dur: an.dur, details: true, marks: mk });
+  if (L.legY) drawLegend(g, f, L.x0, L.legY, L.w, legendItems(mk));
   if (L.pt && vib && vsp) drawVib(g, L, vib, vsp, an.dur, dyn);
   drawSpectrum(g, L, wl, an);
   g.restore();
@@ -1425,9 +1743,10 @@ function drawSpectro(g, L, an, dyn, box, opt) {
       ['Fenster ' + win + ' · Auflösung ' + res + ' · Überlappung ' + fmt(100 * (1 - an.hop / an.N)) + ' %', 'Fenster ' + win + ' · Auflösung ' + res, win + ' · ' + res]);
   }
   const img = spectroImage(an, dyn, opt.hi);
-  const X = t => x0 + w * t / dur, Y = fr => y0 + h * (1 - fr / top);
-  g.fillStyle = '#C9CED6'; g.fillRect(x0, y0, w, h);          /* grau: Rand ohne ganzes Fenster */
-  g.save(); g.beginPath(); g.rect(x0, y0, w, h); g.clip();
+  const tr = opt.marks ? trackHeight(opt.marks, f) : 0, yS = y0 + tr, hS = h - tr;   /* oben: Bänder Wummern und Mithören */
+  const X = t => x0 + w * t / dur, Y = fr => yS + hS * (1 - fr / top);
+  g.fillStyle = '#C9CED6'; g.fillRect(x0, yS, w, hS);          /* grau: Rand ohne ganzes Fenster */
+  g.save(); g.beginPath(); g.rect(x0, yS, w, hS); g.clip();
   g.imageSmoothingEnabled = true;
   try { g.imageSmoothingQuality = 'high'; } catch (e) { /* älterer Browser */ }
   const xa = X(an.t0 - an.dt / 2), xb = X(an.t0 + (an.nT - 0.5) * an.dt), ya = Y((an.nb - 0.5) * an.df), yb = Y(-an.df / 2);
@@ -1439,38 +1758,133 @@ function drawSpectro(g, L, an, dyn, box, opt) {
   g.textAlign = 'center';
   tx.v.forEach(v => { const x = X(v); g.beginPath(); g.moveTo(x, y0 + h); g.lineTo(x, y0 + h + f * 0.4); g.stroke(); if (labels) g.fillText(fmt(v, decOf(tx.step)), x, y0 + h + f * 1.45); });
   if (labels) g.fillText('Zeit (s)', x0 + w / 2, y0 + h + f * 2.75);
-  const ty = ticks(0, top, Math.max(2, Math.floor(h / (f * 2.6))));
+  const ty = ticks(0, top, Math.max(2, Math.floor(hS / (f * 2.6))));
   g.textAlign = 'right';
-  ty.v.forEach(v => { const y = Y(v); g.beginPath(); g.moveTo(x0 - f * 0.4, y); g.lineTo(x0, y); g.stroke(); g.fillText(fmt(v, decOf(ty.step)), x0 - f * 0.6, y + f * 0.33); });
-  vText(g, 'Frequenz (Hz)', x0 - f * 4.2, y0 + h / 2, h, 'Hz');
-  if (opt.label) inLabel(g, f, x0, y0, opt.label);
-  if (opt.marks) drawMarks(g, L, box, dur, opt.marks);
-  if (opt.colorbar !== false) drawColorbar(g, L, y0, y0 + h, img.lo, img.hi, opt.cb || 'dB');
+  ty.v.forEach(v => { const y = Y(v); g.beginPath(); g.moveTo(x0 - f * 0.4, y); g.lineTo(x0, y); g.stroke(); if (!tr || y - yS > f * 0.6) g.fillText(fmt(v, decOf(ty.step)), x0 - f * 0.6, y + f * 0.33); });
+  vText(g, 'Frequenz (Hz)', x0 - f * 4.2, yS + hS / 2, hS, 'Hz');
+  if (opt.label) inLabel(g, f, x0, yS, opt.label);
+  if (opt.marks) drawMarks(g, L, box, dur, opt.marks, tr);
+  if (opt.colorbar !== false) drawColorbar(g, L, yS, y0 + h, img.lo, img.hi, opt.cb || 'dB');
 }
-/* Merker aus der Tabellenzeile lesen (ältere Aufnahmen haben keine) */
+/* Antworten und Merker aus der Tabellenzeile lesen (ältere Aufnahmen haben keine; 1.3.0 hatte „höre es“) */
 function marksOf(m) {
+  m = m || {};
   const list = s => (String(s || '').trim() ? String(s).trim().split(/\s+/).map(Number).filter(isNum) : []);
-  const stumm = String((m && m.stumm_s) || '').trim() ? String(m.stumm_s).trim().split(/\s+/).map(p => p.split('-').map(Number)).filter(p => p.length === 2 && p.every(isNum)) : [];
-  return { hoere: list(m && m.hoere_es_s), ereignis: list(m && m.ereignis_s), stumm: stumm };
+  const ivs = s => (String(s || '').trim() ? String(s).trim().split(/\s+/).map(p => p.split('-').map(Number)).filter(p => p.length === 2 && p.every(isNum)) : []);
+  return { ja: ivs(m.wummern_ja_s), nein: ivs(m.wummern_nein_s), hoere: list(m.hoere_es_s), ereignis: list(m.ereignis_s),
+    stumm: ivs(m.stumm_s), mit: ivs(m.mithoeren_s), dev: list(m.geraetewechsel_s) };
 }
-/* Merker im Spektrogramm: ▼ „höre es“ (volle Linie), ▽ „Ereignis“ (gestrichelt), grau: Mikrofon stumm */
-function drawMarks(g, L, box, dur, mk) {
-  if (!mk.hoere.length && !mk.ereignis.length && !mk.stumm.length) return;
-  const f = L.f, x0 = L.x0, w = L.w, y0 = box.y, h = box.h, lw = Math.max(1, f / 10);
+/* Farben der Bänder (Okabe-Ito, auch bei Rot-Grün-Schwäche zu unterscheiden) */
+const TRK = { ja: '#D55E00', nein: '#7F8A96', mit: '#0072B2', bg: '#EEF1F4', stumm: 'rgba(201,206,214,0.9)' };
+function trackRows(mk) { const r = []; if (mk.ja.length || mk.nein.length) r.push('w'); if (mk.mit.length) r.push('m'); return r; }
+function trackHeight(mk, f) { const n = trackRows(mk).length; return n ? Math.round(f * (0.25 + n * 0.95)) : 0; }
+/* Messen ohne sichtbare Fläche (für Aufteilung und Umbruch) */
+let MEAS = null;
+function scratchCtx() { if (!MEAS) MEAS = document.createElement('canvas').getContext('2d'); return MEAS; }
+/* Legende unter dem Spektrogramm: Farbfelder und Zeichen, links bündig, bei Bedarf in mehreren Zeilen */
+function legendItems(mk) {
+  const it = [];
+  if (mk.ja.length || mk.nein.length) it.push({ t: 'Wummern:' }, { c: TRK.ja, t: 'ja' }, { c: TRK.nein, t: 'nein' });
+  if (mk.mit.length) it.push({ c: TRK.mit, t: 'Mithören an' });
+  if (mk.ereignis.length) it.push({ s: '▽', t: 'anderes Geräusch ' + mk.ereignis.length + '×' });
+  if (mk.hoere.length) it.push({ s: '▼', t: 'höre es ' + mk.hoere.length + '×' });
+  if (mk.stumm.length) it.push({ c: TRK.stumm, t: 'stumm' });
+  if (mk.dev.length) it.push({ c: FIG.warn, t: 'Gerätewechsel' });
+  return it;
+}
+function legendLines(g, f, maxW, items) {
+  const sw = Math.round(f * 0.7), gap = f * 0.9, label = it => (it.s ? it.s + ' ' : '') + it.t;
+  const wOf = it => (it.c ? sw + f * 0.35 : 0) + g.measureText(label(it)).width;
+  const lines = [[]];
+  let cur = 0;
+  items.forEach((it, i) => {
+    const w = wOf(it), line = lines[lines.length - 1], glue = i > 0 && !items[i - 1].c && !items[i - 1].s;   /* „Wummern:“ bleibt bei „ja“ */
+    if (line.length && !glue && cur + gap + w > maxW) { lines.push([it]); cur = w; }
+    else { cur += (line.length ? (glue ? f * 0.4 : gap) : 0) + w; line.push(it); }
+  });
+  return lines.filter(l => l.length);
+}
+function legRowsFor(meta, W, f) {
+  const items = legendItems(marksOf(meta));
+  if (!items.length) return 0;
+  const g = scratchCtx();
+  g.font = '600 ' + Math.round(f * 0.86) + 'px ' + FIG.font;
+  return legendLines(g, f, figLayout(W, f, 0, false, 0).w, items).length;
+}
+function drawLegend(g, f, x0, yTop, maxW, items) {
+  if (!items.length) return;
+  g.save();
+  const sw = Math.round(f * 0.7), gap = f * 0.9, lh = f * 1.3, label = it => (it.s ? it.s + ' ' : '') + it.t;
+  g.font = '600 ' + Math.round(f * 0.86) + 'px ' + FIG.font; g.textBaseline = 'middle'; g.textAlign = 'left';
+  legendLines(g, f, maxW, items).forEach((l, j) => {
+    let x = x0;
+    const y = yTop + lh * (j + 0.5);
+    l.forEach((it, i) => {
+      if (i) x += (!l[i - 1].c && !l[i - 1].s) ? f * 0.4 : gap;
+      if (it.c) {
+        g.fillStyle = it.c; g.fillRect(x, y - sw / 2, sw, sw);
+        g.strokeStyle = 'rgba(20,23,27,0.45)'; g.lineWidth = Math.max(1, f / 14); g.strokeRect(x, y - sw / 2, sw, sw);
+        x += sw + f * 0.35;
+      }
+      g.fillStyle = it.c || it.s ? FIG.ink : FIG.muted; g.fillText(label(it), x, y); x += g.measureText(label(it)).width;
+    });
+  });
+  g.restore();
+}
+/* lange Kopfzeilen der Bilddatei an den Trennpunkten umbrechen statt abschneiden */
+function wrapHead(head, W, f) {
+  const g = scratchCtx(), maxW = W - 2 * Math.round(f * 1.1), out = [];
+  head.forEach((ln, i) => {
+    g.font = (i === 0 ? '700 ' + Math.round(f * 1.2) : '400 ' + f) + 'px ' + FIG.font;
+    if (i === 0 || g.measureText(ln.text).width <= maxW) { out.push(ln); return; }
+    let cur = '';
+    ln.text.split(' · ').forEach(part => {
+      const t = cur ? cur + ' · ' + part : part;
+      if (cur && g.measureText(t).width > maxW) { out.push({ text: cur, warn: ln.warn }); cur = '    ' + part; }
+      else cur = t;
+    });
+    if (cur) out.push({ text: cur, warn: ln.warn });
+  });
+  return out;
+}
+/* Oben im Feld die Bänder „Wummern“ (rot ja, grau nein, hell keine Antwort) und „Mithören“ (blau); im Spektrogramm
+   ▽ anderes Geräusch (gestrichelt), ▼ „höre es“ aus 1.3.0 (volle Linie), rot: Gerätewechsel, grau: Mikrofon stumm.
+   Die Legende steht unter dem Spektrogramm (drawLegend), damit sie keine Linien verdeckt. */
+function drawMarks(g, L, box, dur, mk, tr) {
+  const rows = trackRows(mk);
+  if (!rows.length && !mk.hoere.length && !mk.ereignis.length && !mk.stumm.length && !mk.dev.length) return;
+  const f = L.f, x0 = L.x0, w = L.w, y0 = box.y, h = box.h, lw = Math.max(1, f / 10), yS = y0 + (tr || 0), hS = h - (tr || 0);
   const X = t => x0 + w * Math.max(0, Math.min(dur, t)) / dur;
   g.save();
-  g.beginPath(); g.rect(x0, y0, w, h); g.clip();
-  mk.stumm.forEach(iv => { const a = X(iv[0]), b = X(iv[1]); g.fillStyle = 'rgba(201,206,214,0.9)'; g.fillRect(a, y0, Math.max(lw * 2, b - a), h); });
+  rows.forEach((r, i) => {
+    const ya = y0 + Math.round(f * (0.15 + i * 0.95)), hh = Math.round(f * 0.8);
+    const seg = (iv, c, txt) => {
+      const a = X(iv[0]), b = X(iv[1]);
+      g.fillStyle = c; g.fillRect(a, ya, Math.max(lw, b - a), hh);
+      g.font = '700 ' + Math.round(f * 0.66) + 'px ' + FIG.font;
+      if (b - a > g.measureText(txt).width + f * 0.6) { g.fillStyle = '#FFFFFF'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, (a + b) / 2, ya + hh / 2 + f * 0.03); }
+    };
+    g.fillStyle = TRK.bg; g.fillRect(x0, ya, w, hh);
+    if (r === 'w') { mk.nein.forEach(iv => seg(iv, TRK.nein, 'nein')); mk.ja.forEach(iv => seg(iv, TRK.ja, 'ja')); }
+    else mk.mit.forEach(iv => seg(iv, TRK.mit, 'an'));
+    g.font = '600 ' + Math.round(f * 0.78) + 'px ' + FIG.font; g.fillStyle = FIG.text; g.textAlign = 'right'; g.textBaseline = 'middle';
+    g.fillText(r === 'w' ? 'Wummern' : 'Mithören', x0 - f * 0.5, ya + hh / 2);
+  });
+  g.textBaseline = 'alphabetic';
+  if (rows.length) { g.strokeStyle = FIG.ink; g.lineWidth = lw; g.beginPath(); g.moveTo(x0, yS); g.lineTo(x0 + w, yS); g.stroke(); }
+  g.beginPath(); g.rect(x0, yS, w, hS); g.clip();
+  mk.stumm.forEach(iv => { const a = X(iv[0]), b = X(iv[1]); g.fillStyle = TRK.stumm; g.fillRect(a, yS, Math.max(lw * 2, b - a), hS); });
+  mk.dev.forEach(t => { const x = Math.round(X(t)) + 0.5; g.setLineDash([]); g.strokeStyle = FIG.warn; g.lineWidth = lw * 1.6; g.beginPath(); g.moveTo(x, yS); g.lineTo(x, yS + hS); g.stroke(); });
   const line = (t, dash) => {
     const x = Math.round(X(t)) + 0.5;
     g.setLineDash(dash);
-    g.strokeStyle = 'rgba(20,23,27,0.75)'; g.lineWidth = lw * 3; g.beginPath(); g.moveTo(x, y0 + f * 0.9); g.lineTo(x, y0 + h); g.stroke();
-    g.strokeStyle = '#FFFFFF'; g.lineWidth = lw * 1.4; g.beginPath(); g.moveTo(x, y0 + f * 0.9); g.lineTo(x, y0 + h); g.stroke();
+    g.strokeStyle = 'rgba(20,23,27,0.75)'; g.lineWidth = lw * 3; g.beginPath(); g.moveTo(x, yS + f * 0.9); g.lineTo(x, yS + hS); g.stroke();
+    g.strokeStyle = '#FFFFFF'; g.lineWidth = lw * 1.4; g.beginPath(); g.moveTo(x, yS + f * 0.9); g.lineTo(x, yS + hS); g.stroke();
   };
-  const tri = (t, filled) => {                    /* wie in der Legende: ▼ gefüllt (höre es), ▽ hohl (Ereignis) */
+  const tri = (t, filled) => {                    /* wie in der Legende: ▼ gefüllt (höre es), ▽ hohl (anderes Geräusch) */
     const x = X(t), s = f * 0.62;
     g.setLineDash([]);
-    g.beginPath(); g.moveTo(x - s, y0 + lw * 2); g.lineTo(x + s, y0 + lw * 2); g.lineTo(x, y0 + lw * 2 + s * 1.5); g.closePath();
+    g.beginPath(); g.moveTo(x - s, yS + lw * 2); g.lineTo(x + s, yS + lw * 2); g.lineTo(x, yS + lw * 2 + s * 1.5); g.closePath();
     if (filled) { g.fillStyle = FIG.ink; g.fill(); }
     g.strokeStyle = 'rgba(20,23,27,0.75)'; g.lineWidth = lw * 3; g.stroke();
     g.strokeStyle = '#FFFFFF'; g.lineWidth = lw * 1.3; g.stroke();
@@ -1480,14 +1894,6 @@ function drawMarks(g, L, box, dur, mk) {
   mk.ereignis.forEach(t => tri(t, false));
   mk.hoere.forEach(t => tri(t, true));
   g.restore();
-  const parts = [];
-  if (mk.hoere.length) parts.push('▼ höre es ' + mk.hoere.length + '×');
-  if (mk.ereignis.length) parts.push('▽ Ereignis ' + mk.ereignis.length + '×');
-  if (mk.stumm.length) parts.push('grau: stumm');
-  const lab = parts.join(' · ');
-  g.save(); g.font = '600 ' + Math.round(f * 0.88) + 'px ' + FIG.font;
-  const tw = g.measureText(lab).width; g.restore();
-  inLabel(g, f, x0 + w - tw - f * 1.5, y0 + h - f * 1.9, lab);
 }
 /* Verlauf einer Richtung in m/s²: je Bildspalte kleinster und größter Wert, damit nichts verschluckt wird */
 function drawTrace(g, L, c, box, dur, A0, fs) {
@@ -1690,7 +2096,8 @@ function filtLine(m) { return filterText({ echoCancellation: m.echo_cancellation
 function warningsOf(m) {
   const w = [];
   if (m.interrupted) w.push('Unterbrochen: ' + m.interrupted + '. Gespeichert ist der Teil davor (' + fmt(m.duration_s, 1) + ' s).');
-  const nst = marksOf(m).stumm.length;
+  const mk0 = marksOf(m), nst = mk0.stumm.length;
+  if (mk0.dev.length) w.push('Während der Aufnahme haben die Audiogeräte gewechselt (bei ' + mk0.dev.map(t => fmt(t, 1)).join(' · ') + ' s); ein laufendes Mithören wurde abgeschaltet.');
   if (nst) w.push('Das System hat das Mikrofon ' + (nst === 1 ? 'einmal' : nst + '-mal') + ' kurz stumm geschaltet; dort stehen Nullen in der Datei (grau im Bild).');
   if (m.clipped_samples > 0) w.push('Übersteuert: ' + fmt(m.clipped_samples) + ' Werte am Vollausschlag.');
   if ([m.echo_cancellation, m.noise_suppression, m.auto_gain_control].some(v => v === true)) w.push('Der Browser meldet, dass nicht alle Automatiken aus waren.');
@@ -1720,14 +2127,27 @@ function vibHead(m) {
   return 'Bodenschwingung: am stärksten ' + c[0] + ' (Mittel ' + fmtSig(c[1], 2) + ' m/s², Spitze ' + fmtSig(c[2], 2) + ' m/s², am stärksten bei ' + fmt(c[3], 1) +
     ' Hz) · ' + (m.vib_frame === 'magnetic' ? 'Richtungen ab magnetisch Nord' : 'Richtungen am Telefon (ohne Kompass)');
 }
-/* Merker als Text: „höre es 3× bei 12,4 · 31,0 · 47,9 s · Ereignis 1× bei 20,0 s · stumm 12,3–13,1 s“ */
+function ivList(a) { return a.map(iv => fmt(iv[0], 1) + '–' + fmt(iv[1], 1)).join(' · '); }
+/* Antworten als Text: „Wummern ja 12,0–39,0 s (45 %), nein 0,0–12,0 · 39,0–60,0 s (55 %) · anderes Geräusch 1× bei 20,0 s“;
+   ältere Aufnahmen (1.3.0): „höre es 3× bei …“ */
 function markLine(m) {
-  const mk = marksOf(m), parts = [], ts = a => a.map(t => fmt(t, 1)).join(' · ');
+  const mk = marksOf(m), parts = [], ts = a => a.map(t => fmt(t, 1)).join(' · '), yn = [];
+  if (mk.ja.length) yn.push('ja ' + ivList(mk.ja) + ' s' + (isNum(m.wummern_ja_pct) ? ' (' + fmt(m.wummern_ja_pct, 0) + ' %)' : ''));
+  if (mk.nein.length) yn.push('nein ' + ivList(mk.nein) + ' s' + (isNum(m.wummern_nein_pct) ? ' (' + fmt(m.wummern_nein_pct, 0) + ' %)' : ''));
+  if (yn.length) parts.push('Wummern ' + yn.join(', '));
   if (mk.hoere.length) parts.push('höre es ' + mk.hoere.length + '× bei ' + ts(mk.hoere) + ' s');
-  if (mk.ereignis.length) parts.push('Ereignis ' + mk.ereignis.length + '× bei ' + ts(mk.ereignis) + ' s');
-  if (mk.stumm.length) parts.push('stumm ' + mk.stumm.map(iv => fmt(iv[0], 1) + '–' + fmt(iv[1], 1)).join(' · ') + ' s');
-  if (parts.length && m.merker_kopfhoerer_n > 0) parts.push(m.merker_kopfhoerer_n + ' über den Kopfhörer');
+  if (mk.ereignis.length) parts.push('anderes Geräusch ' + mk.ereignis.length + '× bei ' + ts(mk.ereignis) + ' s');
+  if (mk.stumm.length) parts.push('stumm ' + ivList(mk.stumm) + ' s');
+  if (parts.length && m.merker_kopfhoerer_n > 0) parts.push(m.merker_kopfhoerer_n + '× über die AirPods-Taste');
   return parts.join(' · ');
+}
+/* Hören: ohne Kopfhörer, oder AirPods mit Geräuschunterdrückung, Mithören (Zeiten, Verstärkung) und Prüfung */
+function hearLine(m) {
+  if (m.kopfhoerer === 'ohne') return 'ohne Kopfhörer';
+  if (m.kopfhoerer !== 'AirPods') return '';
+  const mk = marksOf(m), anc = m.geraeuschunterdrueckung && m.geraeuschunterdrueckung !== 'unbekannt' ? ' (' + m.geraeuschunterdrueckung + ')' : '';
+  return 'AirPods' + anc + ' · Mithören ' + (mk.mit.length ? ivList(mk.mit) + ' s' + (isNum(m.mithoeren_db) ? ', +' + fmt(m.mithoeren_db) + ' dB' : '') : 'aus') +
+    (m.airpods_pruefung ? ' · Prüfung ' + m.airpods_pruefung : '');
 }
 function headLines(m) {
   const d = new Date(m.start_utc);
@@ -1739,8 +2159,10 @@ function headLines(m) {
     { text: 'Filter laut Browser: ' + filtLine(m) + ' · Datei: ' + m.file_wav },
     { text: vibHead(m) }
   ];
+  const hl = hearLine(m);
+  if (hl) lines.push({ text: 'Hören: ' + hl });
   const ml = markLine(m);
-  if (ml) lines.push({ text: 'Merker: ' + ml });
+  if (ml) lines.push({ text: 'Antworten: ' + ml });
   if (m.note) lines.push({ text: 'Notiz: ' + m.note });
   warningsOf(m).forEach(t => lines.push({ text: t, warn: true }));
   return lines;
@@ -1770,7 +2192,7 @@ function drawScreen() {
   V.drawnW = W;
   const dpr = Math.min(3, window.devicePixelRatio || 1), f = W < 520 ? 11 : 12;
   const vib = V.rec.vib && V.vsp ? V.rec.vib : null;
-  const L = figLayout(W, f, 0, !!vib);
+  const L = figLayout(W, f, 0, !!vib, legRowsFor(V.rec.meta, W, f));
   cv.width = Math.round(W * dpr); cv.height = Math.round(L.H * dpr); cv.style.height = L.H + 'px';
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1778,7 +2200,7 @@ function drawScreen() {
 }
 function figurePng(rec, an, wl, dyn, vsp) {
   const vib = rec.vib && vsp ? rec.vib : null;
-  const head = headLines(rec.meta), W = 1600, L = figLayout(W, 22, head.length, !!vib);
+  const W = 1600, f = 22, head = wrapHead(headLines(rec.meta), W, f), L = figLayout(W, f, head.length, !!vib, legRowsFor(rec.meta, W, f));
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = L.H;
   drawFigure(cv.getContext('2d'), L, an, wl, rec.meta, dyn, head, vib, vsp);
@@ -1812,9 +2234,11 @@ function fillFacts(m) {
     ['Bodenschwingung', vibLine(m)],
     ['Datei', m.file_wav + (m.wav_bytes ? ' · ' + mb(m.wav_bytes) : '') + (m.vib_file ? ' · ' + m.vib_file : '')]
   ];
+  const hl = hearLine(m);
+  if (hl) rows.push(['Hören', hl]);
   const ml = markLine(m);
-  if (ml) rows.push(['Merker', ml]);
-  else if (m.kopfhoerer_taste) rows.push(['Merker', 'keine (Kopfhörer-Taste war an, kein Druck angekommen)']);
+  if (ml) rows.push(['Antworten', ml]);
+  else if (m.kopfhoerer === 'AirPods' || m.kopfhoerer_taste) rows.push(['Antworten', 'keine']);
   if (m.note) rows.push(['Notiz', m.note]);
   if (m.channels_note) rows.push(['Kanäle', m.channels_note]);
   rows.forEach(r => { const li = document.createElement('li'), b = document.createElement('b'); b.textContent = r[0] + ': '; li.append(b, document.createTextNode(r[1])); ul.append(li); });
@@ -1950,7 +2374,8 @@ async function renderSaved() {
     const sz = document.createElement('div'); sz.className = 'sz'; sz.textContent = fmt(m.duration_s, 0) + ' s · ' + mb((m.wav_bytes || 0) + (m.png_bytes || 0) + (m.vib_bytes || 0));
     const me = document.createElement('div'); me.className = 'meta';
     me.textContent = posLine(m) + (m.vib_samples && m.vib_strongest ? ' · Schwingung am stärksten ' + m.vib_strongest + ' (' + fmtSig(Math.max(m.vib_up_rms_ms2 || 0, m.vib_h1_rms_ms2 || 0, m.vib_h2_rms_ms2 || 0), 2) + ' m/s²)' : '') +
-      (m.hoere_es_n > 0 ? ' · höre es ' + m.hoere_es_n + '×' : '') + (m.ereignis_n > 0 ? ' · Ereignis ' + m.ereignis_n + '×' : '') +
+      (isNum(m.wummern_ja_pct) ? ' · Wummern ' + fmt(m.wummern_ja_pct, 0) + ' %' : '') + (m.hoere_es_n > 0 ? ' · höre es ' + m.hoere_es_n + '×' : '') +
+      (m.ereignis_n > 0 ? ' · anderes Geräusch ' + m.ereignis_n + '×' : '') + (m.mithoeren_s ? ' · Mithören' : '') +
       (m.note ? ' · ' + m.note : '') + (m.interrupted ? ' · unterbrochen' : '');
     const acts = document.createElement('div'); acts.className = 'acts';
     const bOpen = document.createElement('button'); bOpen.type = 'button'; bOpen.className = 'btn small'; bOpen.textContent = 'Ansehen';
@@ -2046,13 +2471,27 @@ function boot() {
   $('s-note').addEventListener('change', () => { S.note = $('s-note').value.trim(); saveS(); });
   $('s-ua').checked = !!S.ua;
   $('s-ua').addEventListener('change', () => { S.ua = $('s-ua').checked; saveS(); });
-  $('s-hp').checked = !!S.hp;
-  $('s-hp').addEventListener('change', () => { S.hp = $('s-hp').checked; saveS(); $('row-hptest').hidden = !S.hp; if (!S.hp) { hpStop(); showMsg('hp-msg', ''); } });
-  $('row-hptest').hidden = !S.hp;
-  if (!hpSupported()) { $('s-hp').disabled = true; $('hp-note').textContent = 'Dieser Browser nimmt keine Kopfhörer-Tasten an.'; }
-  $('b-hptest').addEventListener('click', hpTestTap);
-  $('b-hear').addEventListener('click', () => addMark('hoere', 'tippen'));
-  $('b-event').addEventListener('click', () => addMark('ereignis', 'tippen'));
+  if (['ohne', 'airpods'].indexOf(S.kh) < 0) S.kh = 'ohne';
+  if (!isNum(S.mitDb) || S.mitDb < 0 || S.mitDb > 80 || S.mitDb % 5) S.mitDb = 40;
+  if (!(S.anc in ANC_TEXT)) S.anc = '';
+  bindSelect('s-kh', 'kh', false); bindSelect('s-anc', 'anc', false);
+  $('s-kh').addEventListener('change', () => {
+    if (S.kh !== 'airpods') { if (KH.on) mitSet(false, 'aus'); if (R.phase === 'idle') hpStop(); showMsg('kh-msg', ''); }
+    khUI();
+  });
+  $('s-mit').checked = !!S.mit;
+  $('s-mit').addEventListener('change', () => { S.mit = $('s-mit').checked; saveS(); });
+  $('s-mitdb').value = String(S.mitDb); $('r-mitdb').value = String(S.mitDb);
+  $('s-mitdb').addEventListener('input', () => setMitDb($('s-mitdb').value));
+  $('r-mitdb').addEventListener('input', () => setMitDb($('r-mitdb').value));
+  $('b-khtest').addEventListener('click', khTestTap);
+  $('b-mitprobe').addEventListener('click', mitProbeTap);
+  if (!hpSupported()) $('kh-note').textContent = 'Dieser Browser nimmt keine Tasten der AirPods an: Antworten auf dem Bildschirm tippen. Mithören geht trotzdem.';
+  $('b-ja').addEventListener('click', () => answer('ja', 'tippen'));
+  $('b-nein').addEventListener('click', () => answer('nein', 'tippen'));
+  $('b-event').addEventListener('click', () => otherNoise('tippen'));
+  $('b-mit').addEventListener('click', () => { unlockAudio(); mitToggle('tippen'); });
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', onDevChange);
   $('s-vib').checked = !!S.vib;
   $('s-vib').addEventListener('change', () => {
     S.vib = $('s-vib').checked; saveS();
